@@ -1,0 +1,115 @@
+# ==============================================================================
+# AegisOps 轻量级生产演示编排 (专为 2C4G Linux 云服务器优化，总内存 ~500MB)
+# 启动命令: docker compose up -d --build
+# 控制台访问: http://<服务器IP>:8000
+# ==============================================================================
+
+services:
+  demo-app:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aegisops-demo-app:latest
+    container_name: aegis-demo-app
+    command: ["uvicorn", "target_app.main:app", "--host", "0.0.0.0", "--port", "8001"]
+    environment:
+      - SAFE_LOG_DIR=/var/log/aegis-target
+    volumes:
+      - sim_logs:/var/log/aegis-target
+    ports:
+      - "8001:8001"
+    mem_limit: 192m
+    restart: unless-stopped
+    networks:
+      - aegis-net
+
+  demo-nginx:
+    image: nginx:1.27-alpine
+    container_name: aegis-demo-nginx
+    volumes:
+      - ./infra/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+    ports:
+      - "8080:8080"
+    depends_on:
+      - demo-app
+    mem_limit: 64m
+    restart: unless-stopped
+    networks:
+      - aegis-net
+
+  prometheus:
+    image: prom/prometheus:v2.55.1
+    container_name: aegis-prometheus
+    command:
+      - "--config.file=/etc/prometheus/prometheus.yml"
+      - "--storage.tsdb.path=/prometheus"
+      - "--storage.tsdb.retention.time=3d"
+      - "--web.enable-lifecycle"
+    volumes:
+      - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
+      - ./infra/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - prom_data:/prometheus
+    ports:
+      - "9090:9090"
+    depends_on:
+      - demo-app
+      - alertmanager
+    mem_limit: 256m
+    restart: unless-stopped
+    networks:
+      - aegis-net
+
+  alertmanager:
+    image: prom/alertmanager:v0.27.0
+    container_name: aegis-alertmanager
+    command:
+      - "--config.file=/etc/alertmanager/alertmanager.yml"
+    volumes:
+      - ./infra/alertmanager/alertmanager.yml:/etc/alertmanager/alertmanager.yml:ro
+    ports:
+      - "9093:9093"
+    mem_limit: 64m
+    restart: unless-stopped
+    networks:
+      - aegis-net
+
+  aegisops:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: aegisops-core:latest
+    container_name: aegis-ops
+    command: ["uvicorn", "app.main:app", "--host", "0.0.0.0", "--port", "8000"]
+    env_file:
+      - .env
+    environment:
+      - AEGIS_RUNTIME_MODE=docker
+      - PROMETHEUS_URL=http://prometheus:9090
+      - TARGET_APP_URL=http://demo-app:8001
+      - TARGET_NGINX_URL=http://demo-nginx:8080
+      - SAFE_LOG_DIR=/var/log/aegis-target
+      - AEGIS_DB_PATH=/workspace/data/aegisops.db
+    volumes:
+      - aegis_data:/workspace/data
+      - sim_logs:/var/log/aegis-target
+      # 仅用于重启白名单容器（策略引擎强制限制 ALLOWED_TARGETS）
+      - /var/run/docker.sock:/var/run/docker.sock
+    ports:
+      - "8000:8000"
+    depends_on:
+      - demo-app
+      - prometheus
+      - alertmanager
+    mem_limit: 384m
+    restart: unless-stopped
+    networks:
+      - aegis-net
+
+volumes:
+  aegis_data:
+  sim_logs:
+  prom_data:
+
+networks:
+  aegis-net:
+    driver: bridge

@@ -1,0 +1,34 @@
+id: rb-service-down
+title: "核心服务健康检查失败 / 内存溢出自愈 SOP"
+alert_names:
+  - DemoAppServiceDown
+  - ServiceDown
+  - HighMemoryOOM
+service: demo-app
+risk_level: L2
+remediation_action_id: restart_service
+keywords:
+  - 503
+  - down
+  - memory
+  - oom
+  - heap
+  - deadlock
+  - 服务不可用
+  - 内存溢出
+  - 进程僵死
+symptoms:
+  - "demo_app_up 指标降为 0"
+  - "/health 返回 HTTP 503 或超时"
+  - "日志出现 MemoryError / heap exhausted / worker pool deadlocked"
+diagnostic_steps:
+  - "调用 check_service_health 确认 /health 与内存水位"
+  - "调用 fetch_service_logs 检索 MemoryError/CRITICAL 日志"
+  - "调用 query_prometheus_metrics 核验 demo_app_up 与 demo_app_memory_usage_mb"
+verification_check: "重启目标服务后，验证 /health 返回 200 且内存水位回落至正常区间 (<200MB)。"
+rollback_strategy: "若重启验证失败，触发熔断并升级至值班 SRE 人工介入抓取堆转储(Heap Dump)。"
+sop_markdown: |
+  ### 处置标准 (L2 低危自愈)
+  1. 确认并非版本发布引起的持续崩溃（检查最近发布记录）。
+  2. 执行受控白名单动作 `restart_service` 优雅重启异常实例。
+  3. 重启后自动探测健康接口 `/health`，确认连续恢复正常即闭环。

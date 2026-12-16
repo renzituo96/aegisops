@@ -1,0 +1,46 @@
+groups:
+  - name: aegisops-demo-app-alerts
+    rules:
+      - alert: DemoAppServiceDown
+        expr: demo_app_up == 0
+        for: 5s
+        labels:
+          severity: critical
+          service: demo-app
+          category: availability
+        annotations:
+          summary: "订单服务 demo-app 健康检查不可用 (HTTP 503)"
+          description: "目标实例 {{ $labels.instance }} 的 demo_app_up 指标降为 0，可能发生内存溢出或进程僵死。"
+
+      - alert: DemoAppLogDiskHigh
+        expr: demo_app_log_disk_usage_mb > 30
+        for: 5s
+        labels:
+          severity: warning
+          service: demo-app
+          category: storage
+        annotations:
+          summary: "应用日志目录空间占用过高 (>30MB 演示阈值)"
+          description: "实例 {{ $labels.instance }} 受控日志目录占用达到 {{ $value }}MB，存在磁盘打满风险。"
+
+      - alert: DemoAppUpstreamSlow5xx
+        expr: demo_app_upstream_5xx_rate > 0.2 or demo_app_request_latency_seconds > 2.0
+        for: 5s
+        labels:
+          severity: critical
+          service: demo-nginx
+          category: latency
+        annotations:
+          summary: "网关层 Nginx 出现大量上游 502 超时与高延迟"
+          description: "代理至 demo-app 的请求出现大量 502 超时，当前上游 P95 延迟超过 2 秒。"
+
+      - alert: DemoAppReleaseErrorSpike
+        expr: demo_app_release_error_rate > 0.2
+        for: 5s
+        labels:
+          severity: critical
+          service: demo-app
+          category: release
+        annotations:
+          summary: "新版本发布后核心接口 500 错误率突增 (>20%)"
+          description: "实例 {{ $labels.instance }} 在变更发布后业务错误率飙升至 {{ $value }}，疑似缺陷版本上线。"

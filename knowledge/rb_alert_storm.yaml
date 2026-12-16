@@ -1,0 +1,27 @@
+id: rb-alert-storm
+title: "告警风暴收敛抑制与只读观察 SOP"
+alert_names:
+  - AlertStormSynthetic
+  - HighNoiseWarning
+service: demo-app
+risk_level: L1
+remediation_action_id: observe_only
+keywords:
+  - storm
+  - duplicate
+  - noise
+  - warning
+  - 风暴
+  - 降噪
+  - 重复告警
+symptoms:
+  - "短时间内涌入大量同指纹或关联服务的重复告警"
+diagnostic_steps:
+  - "通过指纹去重与抑制窗口合并重复告警，避免触发多次 AI 诊断与值班轰炸"
+  - "调用 check_service_health 确认核心服务整体健康度"
+verification_check: "确认告警收敛率达标且核心接口无实质性不可用。"
+rollback_strategy: "仅观察不执行破坏性操作。"
+sop_markdown: |
+  ### 处置标准 (L1 只读观察)
+  1. 依赖告警收敛器按 fingerprint 与时间窗口自动抑制重复告警。
+  2. 若核心健康检查正常，标记为 L1 只读观察并汇总通知，避免过度响应。

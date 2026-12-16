@@ -1,0 +1,32 @@
+id: rb-upstream-502
+title: "Nginx 502 / 上游连接池超时跨组件排障 SOP"
+alert_names:
+  - DemoAppUpstreamSlow5xx
+  - NginxHigh5xxRate
+  - UpstreamTimeout
+service: demo-nginx
+risk_level: L2
+remediation_action_id: clear_upstream_fault
+keywords:
+  - nginx
+  - 502
+  - upstream
+  - timeout
+  - latency
+  - pool
+  - 超时
+  - 高延迟
+  - 连接池
+symptoms:
+  - "网关层出现大量 HTTP 502 Bad Gateway"
+  - "Nginx 日志记录 upstream timed out，后端应用日志提示 DBConnectionPoolExhausted"
+diagnostic_steps:
+  - "调用 fetch_service_logs 对比 Nginx 网关与后端 demo-app 日志，区分表象与根因"
+  - "调用 query_prometheus_metrics 检查 demo_app_request_latency_seconds 与 demo_app_upstream_5xx_rate"
+verification_check: "刷新阻塞连接池并重载网关状态后，验证 P95 延迟恢复 <0.5s 且 5xx 归零。"
+rollback_strategy: "若延迟未下降，则保持流量隔离并升级人工分析慢 SQL。"
+sop_markdown: |
+  ### 处置标准 (L2 低危自愈)
+  1. 明确 Nginx 502 仅为表象，根因为上游 `demo-app` 数据库连接池阻塞。
+  2. 执行 `clear_upstream_fault` 释放僵死连接池并验证上游响应时间。
+  3. 复盘建议：为上游接口设置超时熔断与连接池泄露监控。

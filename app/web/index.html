@@ -1,0 +1,379 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>AegisOps · 智能运维态势感知大屏</title>
+  <link rel="stylesheet" href="/static/styles.css?v=2.1" />
+</head>
+<body>
+  <div id="noc-screen" class="noc-screen">
+    <!-- 1. MATHEMATICALLY CENTERED COMMAND HEADER -->
+    <header class="noc-header">
+      <div class="header-left mono">
+        <span class="cluster-pill">
+          <span class="dot blink" id="hdr-cluster-dot"></span>
+          <span id="hdr-cluster-text">CLUSTER: LOADING</span>
+        </span>
+        <span class="sep">|</span>
+        <span class="text-cyan" id="hdr-llm-text">LLM: --</span>
+        <span class="sep hide-lg">|</span>
+        <span class="text-muted hide-lg" id="hdr-prom-text">PROM 5s</span>
+      </div>
+
+      <div class="header-center">
+        <svg class="wing hide-sm" width="44" height="14" viewBox="0 0 44 14" fill="none" aria-hidden="true">
+          <path d="M0 7H30L37 1H44" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.2" />
+          <path d="M12 11H31L36 6" stroke="#38bdf8" stroke-opacity="0.3" stroke-width="1" />
+        </svg>
+        <div class="title-wrap">
+          <h1>AEGISOPS <span>智能运维态势感知大屏</span></h1>
+          <div class="subtitle mono">OBSERVABILITY · AI RCA · GUARDED REMEDIATION</div>
+        </div>
+        <svg class="wing hide-sm" width="44" height="14" viewBox="0 0 44 14" fill="none" aria-hidden="true">
+          <path d="M44 7H14L7 1H0" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.2" />
+          <path d="M32 11H13L8 6" stroke="#38bdf8" stroke-opacity="0.3" stroke-width="1" />
+        </svg>
+      </div>
+
+      <div class="header-right">
+        <span id="live-clock" class="mono tabular clock hide-md">--:--:--</span>
+        <button id="btn-open-kb" class="noc-btn">知识库 (<span id="kb-count-badge">5</span>)</button>
+        <button id="btn-open-audit" class="noc-btn">全量审计</button>
+        <button id="btn-clear-demo" class="noc-btn noc-btn-subtle" title="重置靶场并清空历史事件">清空记录</button>
+      </div>
+    </header>
+
+    <!-- 2. UNIFORM 5-COLUMN KPI RIBBON -->
+    <section class="kpi-row" aria-label="核心运维指标">
+      <div class="hud-panel kpi-card">
+        <div class="kpi-info">
+          <div class="kpi-label">告警降噪收敛率</div>
+          <div class="kpi-val text-cyan mono tabular" id="kpi-noise">0.0%</div>
+          <div class="kpi-sub mono" id="kpi-noise-sub">已抑制 0 / 0 条</div>
+        </div>
+        <svg width="48" height="48" viewBox="0 0 48 48" class="shrink-0">
+          <circle cx="24" cy="24" r="19" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="4" />
+          <circle id="ring-noise" cx="24" cy="24" r="19" fill="none" stroke="#38bdf8" stroke-width="4" stroke-dasharray="0 120" stroke-linecap="round" transform="rotate(-90 24 24)" />
+          <text id="ring-noise-txt" x="24" y="28" text-anchor="middle" fill="#e2e8f0" font-size="11.5" font-family="monospace">0</text>
+        </svg>
+      </div>
+
+      <div class="hud-panel kpi-card">
+        <div class="kpi-info">
+          <div class="kpi-label">平均诊断 MTTD</div>
+          <div class="kpi-val mono tabular" id="kpi-mttd">0.0<span class="kpi-unit">s</span></div>
+          <div class="kpi-sub mono text-green">较人工排障提速 98%</div>
+        </div>
+        <svg width="56" height="34" viewBox="0 0 56 34" class="shrink-0">
+          <polyline fill="none" stroke="#38bdf8" stroke-width="1.8" points="2,26 12,21 22,23 33,13 44,16 54,7" />
+          <circle cx="54" cy="7" r="2.6" fill="#38bdf8" />
+        </svg>
+      </div>
+
+      <div class="hud-panel kpi-card">
+        <div class="kpi-info">
+          <div class="kpi-label">平均恢复 MTTR</div>
+          <div class="kpi-val text-green mono tabular" id="kpi-mttr">0.0<span class="kpi-unit">s</span></div>
+          <div class="kpi-sub mono" id="kpi-mttr-sub">已闭环 0 / 0 事件</div>
+        </div>
+        <svg width="56" height="34" viewBox="0 0 56 34" class="shrink-0">
+          <polyline fill="none" stroke="#10b981" stroke-width="1.8" points="2,28 14,24 25,19 36,15 46,11 54,8" />
+          <circle cx="54" cy="8" r="2.6" fill="#10b981" />
+        </svg>
+      </div>
+
+      <div class="hud-panel kpi-card">
+        <div class="kpi-info">
+          <div class="kpi-label">L2 自动自愈率</div>
+          <div class="kpi-val text-green mono tabular" id="kpi-auto-rate">0<span class="kpi-unit">%</span></div>
+          <div class="kpi-sub mono" id="kpi-auto-sub">成功 0 / 尝试 0</div>
+        </div>
+        <svg width="48" height="48" viewBox="0 0 48 48" class="shrink-0">
+          <circle cx="24" cy="24" r="19" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="4" />
+          <circle id="ring-auto" cx="24" cy="24" r="19" fill="none" stroke="#10b981" stroke-width="4" stroke-dasharray="0 120" stroke-linecap="round" transform="rotate(-90 24 24)" />
+          <text id="ring-auto-txt" x="24" y="28" text-anchor="middle" fill="#6ee7b7" font-size="11.5" font-family="monospace">OK</text>
+        </svg>
+      </div>
+
+      <div class="hud-panel kpi-card" id="kpi-l3-card">
+        <div class="kpi-info">
+          <div class="kpi-label" id="kpi-l3-label">L3 高危拦截待审批</div>
+          <div class="kpi-val text-amber mono tabular" id="kpi-pending">0</div>
+          <div class="kpi-sub mono" id="kpi-l3-sub">累计拦截高危变更 0 次</div>
+        </div>
+        <svg width="48" height="48" viewBox="0 0 48 48" class="shrink-0">
+          <circle cx="24" cy="24" r="19" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="4" />
+          <circle id="ring-l3" cx="24" cy="24" r="19" fill="none" stroke="#10b981" stroke-width="4" stroke-dasharray="120 120" stroke-linecap="round" transform="rotate(-90 24 24)" />
+          <text id="ring-l3-txt" x="24" y="28" text-anchor="middle" fill="#6ee7b7" font-size="11.5" font-family="monospace">0</text>
+        </svg>
+      </div>
+    </section>
+
+    <!-- 3. STRICTLY ALIGNED 3-COLUMN EQUAL-HEIGHT COMMAND GRID -->
+    <section class="main-grid">
+      <!-- ==================== LEFT COLUMN ==================== -->
+      <div class="col-stack">
+        <!-- L1: Live Dual-Series Telemetry Chart -->
+        <div class="hud-panel">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>业务延迟与 5xx 实时曲线</div>
+            <span class="hd-meta mono tabular text-cyan" id="chart-live-readout">--ms · --%</span>
+          </div>
+          <div class="panel-body">
+            <canvas id="telemetry-chart" class="chart-canvas" height="122"></canvas>
+            <div class="chart-legend mono">
+              <span><i class="legend-line bg-cyan"></i>P95 延迟(ms)</span>
+              <span><i class="legend-line bg-red"></i>5xx 率(%)</span>
+              <span>实时 5s 采样</span>
+            </div>
+          </div>
+        </div>
+
+        <!-- L2: Container Cluster Resource Telemetry -->
+        <div class="hud-panel">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>容器集群资源水位</div>
+            <span class="hd-meta mono tabular text-green" id="containers-total-mem">-- MiB</span>
+          </div>
+          <div class="panel-body container-bars mono" id="container-bars"></div>
+          <div class="panel-footer mono">
+            <span>宿主机可用 RAM: <strong id="host-avail-ram">--</strong></span>
+            <span>Swap 占用: <strong class="text-green" id="host-swap-pct">0.0%</strong></span>
+          </div>
+        </div>
+
+        <!-- L3: Risk Breakdown & Guardrails -->
+        <div class="hud-panel flex-1">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>安全分级与护栏统计</div>
+            <span class="hd-meta mono text-green">GUARD ON</span>
+          </div>
+          <div class="panel-body flex-col-between">
+            <div class="donut-row">
+              <svg width="88" height="88" viewBox="0 0 88 88" class="shrink-0">
+                <circle cx="44" cy="44" r="33" fill="none" stroke="rgba(148,163,184,0.14)" stroke-width="9" />
+                <circle id="donut-l2" cx="44" cy="44" r="33" fill="none" stroke="#10b981" stroke-width="9" stroke-dasharray="0 207" transform="rotate(-90 44 44)" />
+                <circle id="donut-l3" cx="44" cy="44" r="33" fill="none" stroke="#f59e0b" stroke-width="9" stroke-dasharray="0 207" stroke-dashoffset="0" transform="rotate(-90 44 44)" />
+                <circle id="donut-l1" cx="44" cy="44" r="33" fill="none" stroke="#38bdf8" stroke-width="9" stroke-dasharray="0 207" stroke-dashoffset="0" transform="rotate(-90 44 44)" />
+                <text x="44" y="42" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700" font-family="monospace">100%</text>
+                <text x="44" y="55" text-anchor="middle" fill="#94a3b8" font-size="11">受控闭环</text>
+              </svg>
+              <div class="donut-legend">
+                <div class="donut-item">
+                  <span><i class="swatch bg-green"></i>L2 自动自愈</span>
+                  <span class="mono tabular text-green" id="dist-l2">0%</span>
+                </div>
+                <div class="donut-item">
+                  <span><i class="swatch bg-amber"></i>L3 审批拦截</span>
+                  <span class="mono tabular text-amber" id="dist-l3">0%</span>
+                </div>
+                <div class="donut-item">
+                  <span><i class="swatch bg-cyan"></i>L1 观察降噪</span>
+                  <span class="mono tabular text-cyan" id="dist-l1">0%</span>
+                </div>
+              </div>
+            </div>
+
+            <div class="guard-grid mono">
+              <div class="guard-chip"><span>白名单</span><strong class="text-cyan" id="guard-actions">6 动作</strong></div>
+              <div class="guard-chip"><span>L3 提级</span><strong class="text-green">强制</strong></div>
+              <div class="guard-chip"><span>冷却窗</span><strong id="guard-cooldown">30s</strong></div>
+              <div class="guard-chip"><span>熔断器</span><strong id="guard-cb">3次/15m</strong></div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- ==================== CENTER COLUMN ==================== -->
+      <div class="col-stack">
+        <!-- C1: SYMMETRICAL 2x3 6-NODE CLOSED-LOOP TOPOLOGY -->
+        <div class="hud-panel">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>全链路可观测与 AI 自愈闭环拓扑</div>
+            <span id="topo-state-label" class="hd-meta mono text-green">● 全链路健康运行</span>
+          </div>
+          <div class="panel-body topo-wrap">
+            <svg viewBox="0 0 720 198" class="topo-svg" aria-label="系统实时拓扑">
+              <defs>
+                <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
+                  <feGaussianBlur stdDeviation="2.2" result="blur" />
+                  <feMerge><feMergeNode in="blur" /><feMergeNode in="SourceGraphic" /></feMerge>
+                </filter>
+              </defs>
+
+              <!-- Symmetrical Flow Paths (3x 180px nodes with 74px horizontal gaps!) -->
+              <line id="link-12" x1="196" y1="46" x2="270" y2="46" stroke="#10b981" stroke-width="2" class="flow-line" />
+              <line id="link-23" x1="450" y1="46" x2="524" y2="46" stroke="#38bdf8" stroke-width="2" class="flow-line" />
+              <line id="link-36" x1="614" y1="79" x2="614" y2="119" stroke="#10b981" stroke-width="2" class="flow-line" />
+              <line id="link-65" x1="524" y1="152" x2="450" y2="152" stroke="#10b981" stroke-width="2" class="flow-line" />
+              <line id="link-54" x1="270" y1="152" x2="196" y2="152" stroke="#10b981" stroke-width="2" class="flow-line" />
+              <path id="link-42" d="M 106 119 L 106 99 L 360 99 L 360 79" fill="none" stroke="#10b981" stroke-width="2" class="flow-line" />
+
+              <!-- Edge Labels with generous breathing room -->
+              <text x="233" y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">:8080</text>
+              <text x="487" y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">/metrics</text>
+              <text x="652" y="103" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">Webhook</text>
+              <text x="487" y="144" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">RCA</text>
+              <text id="label-guard-edge" x="233" y="144" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">策略就绪</text>
+              <text id="label-heal-edge" x="233" y="93" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">自动自愈与验证闭环</text>
+
+              <!-- TOP ROW: 3 EQUAL 180x66 NODES -->
+              <g transform="translate(16,13)">
+                <rect id="node-nginx-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.4" />
+                <circle id="node-nginx-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">demo-nginx</text>
+                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:8080</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">反向代理业务网关</text>
+                <text id="node-nginx-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">代理正常 · 200 OK</text>
+              </g>
+
+              <g transform="translate(270,13)">
+                <rect id="node-app-pulse" width="180" height="66" rx="6" fill="none" stroke="#10b981" stroke-width="1.5" class="pulse-ring" />
+                <rect id="node-app-box" width="180" height="66" rx="6" fill="#13192c" stroke="#10b981" stroke-width="1.8" filter="url(#glow)" />
+                <circle id="node-app-dot" cx="14" cy="18" r="4" fill="#10b981" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">demo-app</text>
+                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:8001</text>
+                <text id="node-app-ver" x="14" y="40" fill="#6ee7b7" font-size="11.5" font-family="monospace">ver: v1.4.2-stable</text>
+                <text id="node-app-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">200 OK · 45ms</text>
+              </g>
+
+              <g transform="translate(524,13)">
+                <rect width="180" height="66" rx="6" fill="#0b1529" stroke="#38bdf8" stroke-width="1.4" />
+                <circle cx="14" cy="18" r="3.5" fill="#38bdf8" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">Prometheus</text>
+                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:9090</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">指标抓取与规则引擎</text>
+                <text id="node-prom-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">2/2 UP · 4 Rules</text>
+              </g>
+
+              <!-- BOTTOM ROW: 3 EQUAL 180x66 NODES -->
+              <g transform="translate(16,119)">
+                <rect id="node-rem-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.4" />
+                <circle id="node-rem-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">自愈执行与验证</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">快照 → 执行 → 探活回滚</text>
+                <text id="node-rem-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">就绪待命</text>
+              </g>
+
+              <g transform="translate(270,119)">
+                <rect id="node-guard-box" width="180" height="66" rx="6" fill="#0e1a33" stroke="#38bdf8" stroke-width="1.6" />
+                <circle id="node-guard-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">PolicyGuard 护栏</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">白名单 · 防抖 · 熔断</text>
+                <text id="node-guard-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">确定性安全拦截开启</text>
+              </g>
+
+              <g transform="translate(524,119)">
+                <rect width="180" height="66" rx="6" fill="#0e1a33" stroke="#38bdf8" stroke-width="1.6" filter="url(#glow)" />
+                <circle cx="14" cy="18" r="3.5" fill="#38bdf8" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">Alert + AI 中枢</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">指纹收敛 · RAG · ReAct</text>
+                <text id="node-ai-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">5 只读探针就绪</text>
+              </g>
+            </svg>
+          </div>
+        </div>
+
+        <!-- C2: AI INCIDENT COMMAND & APPROVAL CONSOLE -->
+        <div class="hud-panel flex-1">
+          <div class="panel-hd">
+            <div class="panel-hd-title">
+              <span class="hd-bar"></span>
+              <span id="cmd-inc-header">AI 根因指挥台</span>
+            </div>
+            <div class="cmd-tabs">
+              <button class="cmd-tab active" data-ctab="rca">根因与审批</button>
+              <button class="cmd-tab" data-ctab="trace" id="tab-trace-btn">ReAct 工具链</button>
+              <button class="cmd-tab" data-ctab="pm">复盘报告</button>
+            </div>
+          </div>
+          <div id="cmd-console-body" class="panel-body flex-col-between cmd-body"></div>
+        </div>
+      </div>
+
+      <!-- ==================== RIGHT COLUMN ==================== -->
+      <div class="col-stack">
+        <!-- R1: Live Incident Stream -->
+        <div class="hud-panel">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>实时事件态势流</div>
+            <span class="hd-meta mono" id="feed-count">0 条事件</span>
+          </div>
+          <div id="live-feed" class="feed-list"></div>
+        </div>
+
+        <!-- R2: SYMMETRICAL 2x3 CHAOS DRILL MATRIX -->
+        <div class="hud-panel">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>故障演练矩阵</div>
+            <label class="prom-toggle mono" title="勾选后仅注入真实故障，等待 Docker 内的 Prometheus 自动采集并在约 12 秒后通过 Alertmanager 推送告警">
+              <input type="checkbox" id="chk-wait-prom" />
+              <span>等 Prom 触发</span>
+            </label>
+          </div>
+          <div class="panel-body chaos-matrix">
+            <button class="chaos-cell" data-scenario="service_crash">
+              <div class="chaos-top"><span>OOM 503 崩溃</span><em class="text-green">L2</em></div>
+              <small>容器重启+探活</small>
+            </button>
+
+            <button class="chaos-cell" data-scenario="disk_log_bloat">
+              <div class="chaos-top"><span>日志磁盘暴涨</span><em class="text-green">L2</em></div>
+              <small>白名单清理48M</small>
+            </button>
+
+            <button class="chaos-cell" data-scenario="upstream_latency">
+              <div class="chaos-top"><span>Nginx 502 超时</span><em class="text-green">L2</em></div>
+              <small>跨组件连接池</small>
+            </button>
+
+            <button class="chaos-cell l3-cell" data-scenario="bad_release">
+              <div class="chaos-top"><span class="text-amber">坏版本 v2.0.0</span><em class="text-amber">L3</em></div>
+              <small>护栏拦截审批</small>
+            </button>
+
+            <button class="chaos-cell" data-scenario="alert_storm">
+              <div class="chaos-top"><span>20x 告警风暴</span><em class="text-cyan">L1</em></div>
+              <small>95% 降噪实测</small>
+            </button>
+
+            <button class="chaos-cell reset-cell" id="btn-reset-target">
+              <div class="chaos-top"><span class="text-green">重置健康基线</span><em class="text-muted">RST</em></div>
+              <small>恢复 v1.4.2 稳定</small>
+            </button>
+          </div>
+        </div>
+
+        <!-- R3: LIVE AUDIT STREAM -->
+        <div class="hud-panel flex-1">
+          <div class="panel-hd">
+            <div class="panel-hd-title"><span class="hd-bar"></span>实时安全审计流水</div>
+            <span class="hd-meta mono">不可篡改</span>
+          </div>
+          <div id="mini-audit" class="panel-body audit-mini mono"></div>
+        </div>
+      </div>
+    </section>
+  </div>
+
+  <!-- Overlay Modal for Runbook KB & Full Audit -->
+  <div id="modal-backdrop" class="modal-backdrop hidden">
+    <div class="hud-panel modal-box">
+      <div class="panel-hd">
+        <div class="panel-hd-title"><span class="hd-bar"></span><span id="modal-title">详情</span></div>
+        <div class="modal-actions">
+          <input id="modal-search" type="text" placeholder="关键字过滤..." class="modal-input hidden" />
+          <button id="btn-close-modal" class="noc-btn">关闭</button>
+        </div>
+      </div>
+      <div id="modal-body" class="modal-body"></div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="noc-toast" class="noc-toast hidden mono"></div>
+
+  <script src="/static/app.js?v=2.1"></script>
+</body>
+</html>

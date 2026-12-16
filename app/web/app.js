@@ -1,0 +1,800 @@
+const appState = {
+  selectedIncidentId: null,
+  activeCmdTab: "rca",
+  showRawPostmortem: false,
+  incidents: [],
+  auditLogs: [],
+  knowledgeItems: [],
+  telemetry: null,
+  systemInfo: null,
+  modalType: null,
+};
+
+const STATUS_META = {
+  open: { label: "新建告警", color: "#38bdf8" },
+  diagnosing: { label: "AI 诊断中", color: "#38bdf8" },
+  awaiting_approval: { label: "待 L3 审批", color: "#f59e0b" },
+  remediating: { label: "自愈执行中", color: "#38bdf8" },
+  verifying: { label: "恢复验证中", color: "#38bdf8" },
+  resolved: { label: "已闭环", color: "#10b981" },
+  failed: { label: "失败/拦截", color: "#f43f5e" },
+  rejected: { label: "已拒绝", color: "#f43f5e" },
+};
+
+function esc(v) {
+  if (v === null || v === undefined) return "";
+  return String(v)
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
+}
+
+const AUDIT_EVENT_LABELS = {
+  incident_created: "新建告警事件",
+  alerts_deduplicated: "告警指纹收敛抑制",
+  alert_auto_resolved: "告警自动恢复关闭",
+  policy_evaluated: "护栏策略判定",
+  remediation_started: "启动受控自愈",
+  remediation_verified: "自愈恢复验证通过",
+  remediation_failed_and_rolled_back: "执行失败并已回滚",
+  verification_failed_auto_rollback: "验证未过自动回滚",
+  l3_approval_granted: "L3 人工审批通过",
+  l3_approval_rejected: "L3 人工拒绝变更",
+  postmortem_generated: "生成复盘并沉淀KB",
+  notification_sent: "IM 群通知推送成功",
+  notification_recorded_console_only: "控制台通知已记录",
+  notification_failed: "外部通知推送异常",
+};
+
+function formatInlineMarkdown(text) {
+  return esc(text)
+    .replace(/\*\*(.+?)\*\*/g, "<strong>$1</strong>")
+    .replace(/`([^`]+)`/g, "<code>$1</code>");
+}
+
+function showToast(msg, isError = false) {
+  const el = document.getElementById("noc-toast");
+  el.textContent = msg;
+  el.classList.toggle("err", isError);
+  el.classList.remove("hidden");
+  clearTimeout(el._timer);
+  el._timer = setTimeout(() => el.classList.add("hidden"), 3800);
+}
+
+async function apiFetch(url, options = {}) {
+  const resp = await fetch(url, {
+    headers: { "Content-Type": "application/json", ...(options.headers || {}) },
+    ...options,
+  });
+  const data = await resp.json().catch(() => ({}));
+  if (!resp.ok) {
+    throw new Error(data.detail || `HTTP ${resp.status}`);
+  }
+  return data;
+}
+
+function updateClock() {
+  const d = new Date();
+  const p = (n) => String(n).padStart(2, "0");
+  document.getElementById("live-clock").textContent =
+    `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}:${p(d.getSeconds())}`;
+}
+
+function formatShortTime(iso) {
+  if (!iso) return "--:--:--";
+  const m = iso.match(/T(\d{2}:\d{2}:\d{2})/);
+  return m ? m[1] : iso.slice(11, 19);
+}
+
+/* ================= 1. HEADER & SYSTEM INFO ================= */
+function renderSystemInfo(info, telemetry) {
+  const up = telemetry ? telemetry.containers_up : 5;
+  const total = telemetry ? telemetry.containers_total : 5;
+  const mode = (info.runtime_mode || "local").toUpperCase();
+  document.getElementById("hdr-cluster-text").textContent = `${mode} · ${up}/${total} UP`;
+  document.getElementById("hdr-llm-text").textContent = `LLM: ${info.llm_model}`;
+
+  const prom = telemetry?.prometheus || { targets_up: 0, targets_total: 0 };
+  document.getElementById("hdr-prom-text").textContent =
+    prom.targets_total > 0 ? `PROM ${prom.targets_up}/${prom.targets_total} UP` : "PROM 5s";
+
+  const g = info.guardrails || {};
+  document.getElementById("guard-actions").textContent = `${(g.whitelisted_actions || []).length} 动作`;
+  document.getElementById("guard-cooldown").textContent = `${g.cooldown_seconds || 30}s`;
+  document.getElementById("guard-cb").textContent = `${g.circuit_breaker_max_failures || 3}次/15m`;
+}
+
+/* ================= 2. KPI RIBBON & DONUT ================= */
+function renderMetrics(m) {
+  const noise = Number(m.noise_reduction_rate || 0);
+  document.getElementById("kpi-noise").textContent = `${noise.toFixed(1)}%`;
+  document.getElementById("kpi-noise-sub").textContent = `已抑制 ${m.deduplicated_alerts} / ${m.total_alerts_received} 条`;
+  const noiseDash = Math.round((noise / 100) * 120);
+  document.getElementById("ring-noise").setAttribute("stroke-dasharray", `${noiseDash} 120`);
+  document.getElementById("ring-noise-txt").textContent = `${Math.round(noise)}`;
+
+  document.getElementById("kpi-mttd").innerHTML = `${Number(m.avg_mttd_seconds || 0).toFixed(1)}<span class="kpi-unit">s</span>`;
+  document.getElementById("kpi-mttr").innerHTML = `${Number(m.avg_mttr_seconds || 0).toFixed(1)}<span class="kpi-unit">s</span>`;
+  document.getElementById("kpi-mttr-sub").textContent = `已闭环 ${m.resolved_incidents} / ${m.total_incidents} 事件`;
+
+  const autoRate = Number(m.auto_remediation_rate || 0);
+  document.getElementById("kpi-auto-rate").innerHTML = `${Math.round(autoRate)}<span class="kpi-unit">%</span>`;
+  document.getElementById("kpi-auto-sub").textContent = `成功 ${m.auto_remediation_successes} / 尝试 ${m.auto_remediation_attempts}`;
+  const autoDash = m.auto_remediation_attempts > 0 ? Math.round((autoRate / 100) * 120) : 120;
+  document.getElementById("ring-auto").setAttribute("stroke-dasharray", `${autoDash} 120`);
+  document.getElementById("ring-auto-txt").textContent = m.auto_remediation_attempts > 0 ? `${Math.round(autoRate)}` : "OK";
+
+  const pending = Number(m.pending_approvals || 0);
+  document.getElementById("kpi-pending").textContent = String(pending);
+  document.getElementById("kpi-l3-sub").textContent =
+    pending > 0 ? `需人工复核 · 累计拦截 ${m.l3_blocked_count} 次` : `累计拦截高危变更 ${m.l3_blocked_count} 次`;
+  const l3Card = document.getElementById("kpi-l3-card");
+  l3Card.classList.toggle("l3-alert", pending > 0);
+  const ringL3 = document.getElementById("ring-l3");
+  const txtL3 = document.getElementById("ring-l3-txt");
+  if (pending > 0) {
+    ringL3.setAttribute("stroke", "#f59e0b");
+    ringL3.setAttribute("stroke-dasharray", "85 120");
+    txtL3.textContent = "L3";
+    txtL3.setAttribute("fill", "#fcd34d");
+  } else {
+    ringL3.setAttribute("stroke", "#10b981");
+    ringL3.setAttribute("stroke-dasharray", "120 120");
+    txtL3.textContent = "0";
+    txtL3.setAttribute("fill", "#6ee7b7");
+  }
+
+  // Risk Distribution Donut (circumference = 2 * pi * 33 ≈ 207)
+  const dist = m.risk_distribution || { L1: 0, L2: 0, L3: 0 };
+  const sum = dist.L1 + dist.L2 + dist.L3;
+  const p2 = sum ? Math.round((dist.L2 / sum) * 100) : 0;
+  const p3 = sum ? Math.round((dist.L3 / sum) * 100) : 0;
+  const p1 = sum ? Math.max(0, 100 - p2 - p3) : 0;
+  document.getElementById("dist-l2").textContent = `${p2}% (${dist.L2})`;
+  document.getElementById("dist-l3").textContent = `${p3}% (${dist.L3})`;
+  document.getElementById("dist-l1").textContent = `${p1}% (${dist.L1})`;
+
+  const C = 207;
+  const d2 = sum ? (dist.L2 / sum) * C : 0;
+  const d3 = sum ? (dist.L3 / sum) * C : 0;
+  const d1 = sum ? (dist.L1 / sum) * C : 0;
+  document.getElementById("donut-l2").setAttribute("stroke-dasharray", `${d2.toFixed(1)} ${C}`);
+  document.getElementById("donut-l3").setAttribute("stroke-dasharray", `${d3.toFixed(1)} ${C}`);
+  document.getElementById("donut-l3").setAttribute("stroke-dashoffset", `${(-d2).toFixed(1)}`);
+  document.getElementById("donut-l1").setAttribute("stroke-dasharray", `${d1.toFixed(1)} ${C}`);
+  document.getElementById("donut-l1").setAttribute("stroke-dashoffset", `${(-(d2 + d3)).toFixed(1)}`);
+}
+
+/* ================= 3. LIVE TELEMETRY CHART & CONTAINERS ================= */
+function drawTelemetryChart(series) {
+  const canvas = document.getElementById("telemetry-chart");
+  if (!canvas || !series || !series.length) return;
+  const dpr = window.devicePixelRatio || 1;
+  const w = canvas.clientWidth || 300;
+  const h = 122;
+  canvas.width = w * dpr;
+  canvas.height = h * dpr;
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+  ctx.clearRect(0, 0, w, h);
+
+  const latencies = series.map((p) => Number(p.latency_ms || 0));
+  const errors = series.map((p) => Number(p.error_pct || 0));
+  const maxLat = Math.max(500, ...latencies.map((v) => Math.ceil(v / 100) * 100));
+
+  const padL = 34, padR = 8, padT = 10, padB = 18;
+  const cw = w - padL - padR;
+  const ch = h - padT - padB;
+
+  ctx.strokeStyle = "rgba(148, 163, 184, 0.12)";
+  ctx.lineWidth = 1;
+  ctx.font = "10.5px monospace";
+  ctx.fillStyle = "#64748b";
+  [0, 0.5, 1].forEach((r) => {
+    const y = padT + ch * (1 - r);
+    ctx.beginPath();
+    ctx.moveTo(padL, y);
+    ctx.lineTo(w - padR, y);
+    ctx.stroke();
+    ctx.fillText(String(Math.round(r * maxLat)), 0, y + 4);
+  });
+
+  const plot = (data, ceiling, color, fill) => {
+    const step = cw / Math.max(data.length - 1, 1);
+    ctx.beginPath();
+    data.forEach((v, i) => {
+      const x = padL + i * step;
+      const y = padT + ch * (1 - Math.min(v, ceiling) / ceiling);
+      if (i === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.strokeStyle = color;
+    ctx.lineWidth = 2;
+    ctx.stroke();
+    ctx.lineTo(padL + (data.length - 1) * step, padT + ch);
+    ctx.lineTo(padL, padT + ch);
+    ctx.closePath();
+    const grad = ctx.createLinearGradient(0, padT, 0, padT + ch);
+    grad.addColorStop(0, fill);
+    grad.addColorStop(1, "rgba(0,0,0,0)");
+    ctx.fillStyle = grad;
+    ctx.fill();
+  };
+
+  plot(latencies, maxLat, "#38bdf8", "rgba(56, 189, 248, 0.22)");
+  plot(errors, 100, "#f43f5e", "rgba(244, 63, 94, 0.22)");
+
+  const last = series[series.length - 1];
+  document.getElementById("chart-live-readout").textContent =
+    `${Math.round(last.latency_ms)}ms · ${Number(last.error_pct).toFixed(0)}%`;
+}
+
+function renderContainers(telemetry) {
+  const containers = telemetry.containers || [];
+  document.getElementById("containers-total-mem").textContent = `${telemetry.containers_mem_total_mb || 0} MiB`;
+  const box = document.getElementById("container-bars");
+  box.innerHTML = containers
+    .map((c) => {
+      const pct = Math.min(100, Math.round((c.mem_used_mb / Math.max(c.mem_limit_mb, 1)) * 100));
+      const color = pct > 75 ? "#f59e0b" : "#38bdf8";
+      return `
+        <div>
+          <div class="cbar-head">
+            <span class="cbar-name">${esc(c.name)}</span>
+            <span class="cbar-val tabular">${c.mem_used_mb.toFixed(1)}M / ${Math.round(c.mem_limit_mb)}M · ${c.cpu_pct}%</span>
+          </div>
+          <div class="cbar-track">
+            <div class="cbar-fill" style="width:${pct}%;background:${color};"></div>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  const hm = telemetry.host_memory || {};
+  const availGb = hm.available_mb ? `${(hm.available_mb / 1024).toFixed(2)} GiB` : "--";
+  document.getElementById("host-avail-ram").textContent = availGb;
+  document.getElementById("host-swap-pct").textContent = `${Number(hm.swap_used_pct || 0).toFixed(1)}%`;
+}
+
+/* ================= 4. LIVE 2x3 SYMMETRICAL TOPOLOGY ================= */
+function updateTopology(telemetry, incidents) {
+  const t = telemetry?.target || {};
+  const prom = telemetry?.prometheus || {};
+  const activeFaults = t.active_faults || [];
+  const pendingL3 = incidents.find((i) => i.status === "awaiting_approval");
+  const diagnosing = incidents.find((i) => ["diagnosing", "remediating", "verifying"].includes(i.status));
+
+  const appBox = document.getElementById("node-app-box");
+  const appDot = document.getElementById("node-app-dot");
+  const appPulse = document.getElementById("node-app-pulse");
+  const appVer = document.getElementById("node-app-ver");
+  const appStat = document.getElementById("node-app-stat");
+  const remBox = document.getElementById("node-rem-box");
+  const remDot = document.getElementById("node-rem-dot");
+  const remStat = document.getElementById("node-rem-stat");
+  const guardStat = document.getElementById("node-guard-stat");
+  const topoLabel = document.getElementById("topo-state-label");
+  const guardEdge = document.getElementById("label-guard-edge");
+  const healEdge = document.getElementById("label-heal-edge");
+  const promStat = document.getElementById("node-prom-stat");
+  const aiStat = document.getElementById("node-ai-stat");
+  const nginxStat = document.getElementById("node-nginx-stat");
+
+  if (prom.targets_total > 0) {
+    promStat.textContent = `${prom.targets_up}/${prom.targets_total} UP · 4 Rules`;
+  }
+  aiStat.textContent = appState.systemInfo
+    ? `${appState.systemInfo.llm_model} · 5 探针`
+    : "5 只读探针就绪";
+
+  const version = t.version || "v1.4.2-stable";
+  const latMs = Math.round(Number(t.request_latency_seconds || 0.045) * 1000);
+  const errPct = (Number(t.error_rate_ratio || 0) * 100).toFixed(1);
+  const diskMb = Number(t.log_disk_usage_mb || 0).toFixed(1);
+
+  const flowLinks = ["link-12", "link-36", "link-65", "link-54", "link-42"].map((id) =>
+    document.getElementById(id)
+  );
+
+  if (pendingL3 || activeFaults.includes("bad_release")) {
+    const col = "#f59e0b";
+    appBox.setAttribute("stroke", col); appDot.setAttribute("fill", col); appPulse.setAttribute("stroke", col);
+    appVer.textContent = `ver: ${version}`; appVer.setAttribute("fill", "#fcd34d");
+    appStat.textContent = `500错误率 ${errPct}%`; appStat.setAttribute("fill", "#fda4af");
+    remBox.setAttribute("stroke", col); remDot.setAttribute("fill", col);
+    remStat.textContent = "等待 L3 人工签批"; remStat.setAttribute("fill", "#fcd34d");
+    guardStat.textContent = "拦截 L3 rollback"; guardStat.setAttribute("fill", "#fcd34d");
+    topoLabel.textContent = `● 检测到 L3 高危变更故障 (${version})`; topoLabel.style.color = col;
+    guardEdge.textContent = "L3拦截"; guardEdge.setAttribute("fill", "#fcd34d");
+    healEdge.textContent = "等待审批执行回滚"; healEdge.setAttribute("fill", "#fcd34d");
+    nginxStat.textContent = "代理中 · 上游 500"; nginxStat.setAttribute("fill", "#fcd34d");
+    flowLinks.forEach((l) => l.setAttribute("stroke", col));
+  } else if (!t.healthy || activeFaults.length > 0 || diagnosing) {
+    const col = "#f43f5e";
+    appBox.setAttribute("stroke", col); appDot.setAttribute("fill", col); appPulse.setAttribute("stroke", col);
+    appVer.textContent = `ver: ${version}`; appVer.setAttribute("fill", "#fda4af");
+    appStat.textContent = activeFaults.includes("disk_log_bloat")
+      ? `日志占用 ${diskMb}MB`
+      : activeFaults.includes("upstream_latency")
+        ? `延迟 ${latMs}ms · 502`
+        : "HTTP 503 · OOM";
+    appStat.setAttribute("fill", "#fda4af");
+    remBox.setAttribute("stroke", "#38bdf8"); remDot.setAttribute("fill", "#38bdf8");
+    remStat.textContent = "L2 自动自愈执行中"; remStat.setAttribute("fill", "#7dd3fc");
+    guardStat.textContent = "L2 白名单策略放行"; guardStat.setAttribute("fill", "#7dd3fc");
+    topoLabel.textContent = `● 检测到异常 (${activeFaults.join(",") || "处理中"})`; topoLabel.style.color = col;
+    guardEdge.textContent = "L2放行"; guardEdge.setAttribute("fill", "#7dd3fc");
+    healEdge.textContent = "自动修复与健康验证"; healEdge.setAttribute("fill", "#7dd3fc");
+    nginxStat.textContent = "代理异常 · 5xx"; nginxStat.setAttribute("fill", "#fda4af");
+    flowLinks.forEach((l) => l.setAttribute("stroke", col));
+  } else {
+    const col = "#10b981";
+    appBox.setAttribute("stroke", col); appDot.setAttribute("fill", col); appPulse.setAttribute("stroke", col);
+    appVer.textContent = `ver: ${version}`; appVer.setAttribute("fill", "#6ee7b7");
+    appStat.textContent = `200 OK · ${latMs}ms`; appStat.setAttribute("fill", "#6ee7b7");
+    remBox.setAttribute("stroke", col); remDot.setAttribute("fill", col);
+    remStat.textContent = "健康验证正常 · 就绪"; remStat.setAttribute("fill", "#6ee7b7");
+    guardStat.textContent = "确定性安全护栏运行中"; guardStat.setAttribute("fill", "#6ee7b7");
+    topoLabel.textContent = `● 全链路健康运行 (${version})`; topoLabel.style.color = col;
+    guardEdge.textContent = "护栏就绪"; guardEdge.setAttribute("fill", "#6ee7b7");
+    healEdge.textContent = "自动自愈与验证闭环"; healEdge.setAttribute("fill", "#6ee7b7");
+    nginxStat.textContent = "代理正常 · 200 OK"; nginxStat.setAttribute("fill", "#6ee7b7");
+    flowLinks.forEach((l) => l.setAttribute("stroke", col));
+  }
+}
+
+/* ================= 5. INCIDENT FEED & COMMAND CONSOLE ================= */
+function renderFeed() {
+  const box = document.getElementById("live-feed");
+  document.getElementById("feed-count").textContent = `${appState.incidents.length} 条事件`;
+  if (!appState.incidents.length) {
+    box.innerHTML = `<div class="empty-box">暂无告警事件。点击下方演练矩阵注入故障开始体验。</div>`;
+    return;
+  }
+
+  box.innerHTML = appState.incidents
+    .map((inc) => {
+      const sel = inc.id === appState.selectedIncidentId ? "selected" : "";
+      const st = STATUS_META[inc.status] || { label: inc.status, color: "#94a3b8" };
+      const risk = (inc.risk_level || "L1").toUpperCase();
+      const rightMeta =
+        inc.suppressed_count > 0
+          ? `抑制 ${inc.suppressed_count}/${inc.alert_count}`
+          : inc.mttr_seconds
+            ? `MTTR ${inc.mttr_seconds}s`
+            : st.label;
+      return `
+        <div class="feed-row ${sel}" data-id="${inc.id}">
+          <div class="feed-top mono">
+            <span class="text-cyan">#${inc.id} ${esc(inc.alertname)}</span>
+            <span class="risk-pill risk-${esc(risk)}">${esc(risk)}</span>
+          </div>
+          <div class="feed-title">${esc(inc.title)}</div>
+          <div class="feed-bottom mono">
+            <span style="color:${st.color}">● ${esc(st.label)}</span>
+            <span class="text-muted">${esc(rightMeta)}</span>
+          </div>
+        </div>
+      `;
+    })
+    .join("");
+
+  box.querySelectorAll(".feed-row").forEach((el) => {
+    el.onclick = () => selectIncident(Number(el.dataset.id));
+  });
+}
+
+async function selectIncident(id) {
+  appState.selectedIncidentId = id;
+  renderFeed();
+  await loadSelectedIncidentDetail();
+}
+
+async function loadSelectedIncidentDetail() {
+  const body = document.getElementById("cmd-console-body");
+  if (!appState.selectedIncidentId) {
+    document.getElementById("cmd-inc-header").textContent = "AI 根因指挥台 · 就绪";
+    document.getElementById("tab-trace-btn").textContent = "ReAct 工具链";
+    body.innerHTML = `<div class="empty-box">点击右侧【实时事件态势流】中的任意事件，或点击【故障演练矩阵】触发真实告警闭环。</div>`;
+    return;
+  }
+  try {
+    const inc = await apiFetch(`/api/v1/incidents/${appState.selectedIncidentId}`);
+    renderCommandConsole(inc);
+  } catch (err) {
+    body.innerHTML = `<div class="empty-box">加载事件详情失败：${esc(err.message)}</div>`;
+  }
+}
+
+function renderCommandConsole(inc) {
+  const rca = inc.rca || null;
+  const trace = inc.diagnostic_trace || [];
+  const actions = inc.actions || [];
+  const pendingAction = actions.find((a) => a.status === "pending_approval");
+  const latestAction = actions[0] || null;
+  const engineLabel = rca?.engine ? ` (${rca.engine})` : "";
+
+  document.getElementById("cmd-inc-header").textContent =
+    `AI 根因指挥台 · INC-${String(inc.id).padStart(4, "0")}${engineLabel}`;
+  document.getElementById("tab-trace-btn").textContent = `ReAct 工具链 (${trace.length})`;
+
+  const body = document.getElementById("cmd-console-body");
+
+  if (appState.activeCmdTab === "rca") {
+    const approvalHtml = pendingAction
+      ? `
+        <div class="l3-approval-box">
+          <div class="l3-approval-top">
+            <strong class="text-amber">L3 高危变更审批门禁 · ${esc(pendingAction.action_id)} → ${esc(pendingAction.target)}</strong>
+            <span class="l3-diff-pill mono">Action #${pendingAction.id} · 需人工签批</span>
+          </div>
+          <div style="font-size:12px;color:#cbd5e1;">${esc(pendingAction.policy_reason)}</div>
+          <div class="l3-form">
+            <input id="inp-operator" class="noc-input mono" value="sre-admin" style="width:115px;" placeholder="审批人" />
+            <input id="inp-comment" class="noc-input noc-input-grow" placeholder="填写审批意见（如：确认 v2.0.0 缺陷，批准回滚）" />
+            <button id="btn-l3-approve" class="noc-btn noc-btn-approve">批准执行并验证</button>
+            <button id="btn-l3-reject" class="noc-btn noc-btn-reject">拒绝</button>
+          </div>
+        </div>
+      `
+      : "";
+
+    const rcaHtml = rca
+      ? `
+        <div class="rca-card">
+          <div class="rca-card-head mono">
+            <span class="text-cyan">AI 根因定位结论</span>
+            <span class="text-muted">置信度 ${Math.round((rca.confidence || 0) * 100)}% · MTTD ${inc.mttd_seconds ?? "-"}s · MTTR ${inc.mttr_seconds ?? "-"}s</span>
+          </div>
+          <div class="rca-title">${esc(rca.root_cause)}</div>
+          <div class="evidence-stack mono">
+            ${(rca.evidence || []).map((e) => `<div class="evidence-row">${esc(e)}</div>`).join("")}
+          </div>
+        </div>
+      `
+      : `<div class="rca-card"><div class="text-muted">AI Agent 正在调用只读工具分析根因，请稍候...</div></div>`;
+
+    let bottomHtml = "";
+    if (latestAction && (latestAction.execution_output || latestAction.verification_output)) {
+      const verifyCls = latestAction.status === "verified" ? "verified" : latestAction.status === "rolled_back" ? "rolled-back" : "";
+      bottomHtml = `
+        <div class="exec-grid mono">
+          <div class="exec-box">
+            <div class="exec-box-label">受控自愈执行输出 (${esc(latestAction.action_id)})</div>
+            <div>${esc(latestAction.execution_output || latestAction.policy_reason)}</div>
+          </div>
+          <div class="exec-box ${verifyCls}">
+            <div class="exec-box-label">自动健康验证 / 护栏审计</div>
+            <div>${esc(latestAction.verification_output || latestAction.rollback_output || latestAction.status)}</div>
+          </div>
+        </div>
+      `;
+    } else {
+      bottomHtml = `
+        <div class="triple-meta mono">
+          <div class="meta-tile"><small>推荐白名单动作</small><strong class="text-cyan">${esc(inc.recommended_action || "observe_only")}</strong></div>
+          <div class="meta-tile"><small>受影响目标服务</small><strong>${esc(inc.service)}</strong></div>
+          <div class="meta-tile"><small>告警收敛统计</small><strong>合并 ${inc.alert_count} / 抑制 ${inc.suppressed_count}</strong></div>
+        </div>
+      `;
+    }
+
+    body.innerHTML = `${approvalHtml}${rcaHtml}${bottomHtml}`;
+
+    if (pendingAction) {
+      document.getElementById("btn-l3-approve").onclick = () => submitL3Decision(pendingAction.id, true);
+      document.getElementById("btn-l3-reject").onclick = () => submitL3Decision(pendingAction.id, false);
+    }
+  } else if (appState.activeCmdTab === "trace") {
+    if (!trace.length) {
+      body.innerHTML = `<div class="empty-box">暂无只读工具调用记录</div>`;
+      return;
+    }
+    body.innerHTML = `
+      <div class="trace-grid mono">
+        ${trace
+          .map(
+            (s) => `
+            <div class="trace-card">
+              <div class="trace-top">
+                <span class="trace-tool">0${s.step} · ${esc(s.tool)}</span>
+                <span class="trace-ms tabular">${s.duration_ms || 0} ms</span>
+              </div>
+              <div class="trace-summary">${esc(s.summary)}</div>
+            </div>
+          `
+          )
+          .join("")}
+      </div>
+    `;
+  } else {
+    const md = inc.postmortem_md || "事件尚未闭环，完成处置后将自动生成标准 Postmortem 故障复盘报告。";
+    const renderedHtml = renderSimpleMarkdown(md);
+    body.innerHTML = `
+      <div class="pm-box">
+        <div class="pm-head">
+          <strong style="color:#f8fafc;">故障复盘报告 (Postmortem) — INC-${String(inc.id).padStart(4, "0")}</strong>
+          <div style="display:flex;gap:6px;">
+            <button id="btn-toggle-pm" class="noc-btn">${appState.showRawPostmortem ? "查看排版版" : "查看源码"}</button>
+            <button id="btn-copy-pm" class="noc-btn">复制 Markdown</button>
+          </div>
+        </div>
+        <div class="pm-meta-grid mono">
+          <div class="meta-tile"><small>告警规则</small><strong>${esc(inc.alertname)}</strong></div>
+          <div class="meta-tile"><small>风险分级</small><strong class="text-cyan">${esc(inc.risk_level || "L1")}</strong></div>
+          <div class="meta-tile"><small>MTTD</small><strong>${inc.mttd_seconds ?? "-"}s</strong></div>
+          <div class="meta-tile"><small>MTTR</small><strong class="text-green">${inc.mttr_seconds ?? "-"}s</strong></div>
+        </div>
+        ${appState.showRawPostmortem ? `<pre class="pm-pre mono">${esc(md)}</pre>` : `<div class="pm-rendered">${renderedHtml}</div>`}
+      </div>
+    `;
+    document.getElementById("btn-toggle-pm").onclick = () => {
+      appState.showRawPostmortem = !appState.showRawPostmortem;
+      renderCommandConsole(inc);
+    };
+    document.getElementById("btn-copy-pm").onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(md);
+        showToast("已复制复盘报告 Markdown 到剪贴板");
+      } catch {
+        showToast("当前浏览器限制剪贴板访问，请切换源码手动复制", true);
+      }
+    };
+  }
+}
+
+function renderSimpleMarkdown(md) {
+  const lines = String(md).split("\n");
+  const out = [];
+  let inList = false;
+  const closeList = () => {
+    if (inList) { out.push("</ul>"); inList = false; }
+  };
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line.startsWith("|")) continue;
+    if (line.startsWith("## 1. 故障概览")) continue;
+    if (line.startsWith("## ") || line.startsWith("### ")) {
+      closeList();
+      out.push(`<h5>${formatInlineMarkdown(line.replace(/^#+\s*/, ""))}</h5>`);
+    } else if (line.startsWith("# ")) {
+      continue;
+    } else if (line.startsWith("- [ ] ")) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      out.push(`<li><label style="display:flex;gap:6px;align-items:center;"><input type="checkbox" style="accent-color:#38bdf8;" /><span>${formatInlineMarkdown(line.slice(6))}</span></label></li>`);
+    } else if (line.startsWith("- ") || /^\d+\.\s/.test(line)) {
+      if (!inList) { out.push("<ul>"); inList = true; }
+      out.push(`<li>${formatInlineMarkdown(line.replace(/^(-|\d+\.)\s*/, ""))}</li>`);
+    } else {
+      closeList();
+      out.push(`<p>${formatInlineMarkdown(line)}</p>`);
+    }
+  }
+  closeList();
+  return out.join("");
+}
+
+/* ================= 6. AUDIT STREAM & MODALS ================= */
+function renderMiniAudit() {
+  const box = document.getElementById("mini-audit");
+  const items = appState.auditLogs.slice(0, 6);
+  if (!items.length) {
+    box.innerHTML = `<div class="empty-box">暂无安全审计流水</div>`;
+    return;
+  }
+  box.innerHTML = items
+    .map((row) => {
+      const rl = row.risk_level || "SYS";
+      const color = rl === "L3" ? "#f59e0b" : rl === "L2" ? "#10b981" : rl === "L1" ? "#38bdf8" : "#94a3b8";
+      const incTag = row.incident_id ? `#${row.incident_id} ` : "";
+      const label = AUDIT_EVENT_LABELS[row.event_type] || row.event_type;
+      const summary = `${incTag}${label} (${row.actor})`;
+      return `
+        <div class="audit-line">
+          <span class="audit-ts">${esc(formatShortTime(row.created_at))}</span>
+          <span class="audit-tag" style="color:${color}">${esc(rl)}</span>
+          <span class="audit-msg" title="${esc(JSON.stringify(row.detail))}">${esc(summary)}</span>
+        </div>
+      `;
+    })
+    .join("");
+}
+
+function openModal(type) {
+  appState.modalType = type;
+  const backdrop = document.getElementById("modal-backdrop");
+  const search = document.getElementById("modal-search");
+  search.value = "";
+  search.classList.remove("hidden");
+  renderModalContent("");
+  backdrop.classList.remove("hidden");
+}
+
+function renderModalContent(filterText) {
+  const kw = filterText.trim().toLowerCase();
+  const titleEl = document.getElementById("modal-title");
+  const bodyEl = document.getElementById("modal-body");
+
+  if (appState.modalType === "kb") {
+    titleEl.textContent = `Runbook 运维知识库与历史复盘沉淀 (${appState.knowledgeItems.length})`;
+    const items = appState.knowledgeItems.filter(
+      (k) => !kw || JSON.stringify(k).toLowerCase().includes(kw)
+    );
+    bodyEl.innerHTML = items.length
+      ? items
+          .map(
+            (kb) => `
+            <div class="modal-item">
+              <div style="display:flex;justify-content:space-between;align-items:center;gap:8px;margin-bottom:4px;">
+                <strong style="color:#f8fafc;">${esc(kb.title)}</strong>
+                <span class="risk-pill risk-${esc(kb.risk_level || "L1")} mono">${esc(kb.risk_level || "L1")}</span>
+              </div>
+              <div class="mono text-cyan" style="font-size:11px;margin-bottom:6px;">
+                ID: ${esc(kb.id)} · action: ${esc(kb.remediation_action_id)} · 来源: ${esc(kb.source)}
+              </div>
+              <div style="font-size:12px;color:#94a3b8;white-space:pre-wrap;">${esc((kb.sop_markdown || "").trim())}</div>
+            </div>
+          `
+          )
+          .join("")
+      : `<div class="empty-box">未检索到匹配的知识库条目</div>`;
+  } else {
+    titleEl.textContent = `全链路安全审计日志 (${appState.auditLogs.length})`;
+    const items = appState.auditLogs.filter(
+      (a) => !kw || JSON.stringify(a).toLowerCase().includes(kw)
+    );
+    bodyEl.innerHTML = items.length
+      ? items
+          .map(
+            (a) => `
+            <div class="modal-item mono" style="font-size:11.5px;">
+              <div style="display:flex;justify-content:space-between;gap:8px;margin-bottom:4px;">
+                <span class="text-cyan">${a.incident_id ? `INC-#${a.incident_id}` : "SYSTEM"} · ${esc(a.actor)} · ${esc(a.event_type)}</span>
+                <span class="text-muted">${esc(a.created_at.replace("T", " ").slice(0, 19))}</span>
+              </div>
+              <div style="color:#cbd5e1;word-break:break-all;">${esc(JSON.stringify(a.detail))}</div>
+            </div>
+          `
+          )
+          .join("")
+      : `<div class="empty-box">未检索到匹配的审计记录</div>`;
+  }
+}
+
+/* ================= 7. ACTIONS (CHAOS & L3 APPROVAL) ================= */
+async function triggerChaos(scenario, btn) {
+  const waitProm = document.getElementById("chk-wait-prom").checked;
+  const triggerAlert = scenario === "alert_storm" ? true : !waitProm;
+  btn.disabled = true;
+  try {
+    showToast(
+      triggerAlert
+        ? `正在注入 [${scenario}]，AI Agent 正在调用只读工具诊断与护栏评估...`
+        : `已向靶场注入真实故障 [${scenario}]，等待 Prometheus 采集并在约 12s 后触发告警...`
+    );
+    const res = await apiFetch("/api/v1/chaos/trigger", {
+      method: "POST",
+      body: JSON.stringify({ scenario, trigger_alert: triggerAlert }),
+    });
+    const ids = res.result?.new_incident_ids || res.result?.affected_incident_ids || [];
+    if (ids.length > 0) {
+      appState.selectedIncidentId = ids[0];
+      showToast(`演练完成：已收敛至 Incident #${ids[0]}`);
+    }
+    await refreshAll();
+  } catch (err) {
+    showToast(`演练触发失败：${err.message}`, true);
+  } finally {
+    btn.disabled = false;
+  }
+}
+
+async function submitL3Decision(actionId, approved) {
+  const operator = document.getElementById("inp-operator")?.value?.trim() || "sre-admin";
+  const comment = document.getElementById("inp-comment")?.value?.trim() || "";
+  try {
+    showToast(approved ? "正在执行 L3 审批变更并做健康验证..." : "正在记录审批拒绝...");
+    const res = await apiFetch(`/api/v1/approvals/${actionId}/decision`, {
+      method: "POST",
+      body: JSON.stringify({ approved, operator, comment }),
+    });
+    if (res.incident?.id) appState.selectedIncidentId = res.incident.id;
+    showToast(approved ? "L3 高危变更已批准执行并通过健康验证！" : "已拒绝该高危变更并留存审计日志");
+    await refreshAll();
+  } catch (err) {
+    showToast(`审批提交失败：${err.message}`, true);
+  }
+}
+
+/* ================= 8. REFRESH LOOP & BINDINGS ================= */
+async function refreshAll() {
+  try {
+    const [info, metrics, telemetry, incRes, auditRes, kbRes] = await Promise.all([
+      apiFetch("/api/v1/system/info"),
+      apiFetch("/api/v1/dashboard/metrics"),
+      apiFetch("/api/v1/telemetry/live"),
+      apiFetch("/api/v1/incidents?limit=40"),
+      apiFetch("/api/v1/audit?limit=80"),
+      apiFetch("/api/v1/knowledge"),
+    ]);
+
+    appState.systemInfo = info;
+    appState.telemetry = telemetry;
+    appState.incidents = incRes.items || [];
+    appState.auditLogs = auditRes.items || [];
+    appState.knowledgeItems = kbRes.items || [];
+
+    document.getElementById("kb-count-badge").textContent = String(appState.knowledgeItems.length);
+    renderSystemInfo(info, telemetry);
+    renderMetrics(metrics);
+    drawTelemetryChart(telemetry.series || []);
+    renderContainers(telemetry);
+    updateTopology(telemetry, appState.incidents);
+
+    if (!appState.selectedIncidentId && appState.incidents.length > 0) {
+      appState.selectedIncidentId = appState.incidents[0].id;
+    } else if (
+      appState.selectedIncidentId &&
+      !appState.incidents.some((i) => i.id === appState.selectedIncidentId)
+    ) {
+      appState.selectedIncidentId = appState.incidents[0]?.id || null;
+    }
+
+    renderFeed();
+    await loadSelectedIncidentDetail();
+    renderMiniAudit();
+  } catch (err) {
+    console.error("refresh error", err);
+  }
+}
+
+function bindEvents() {
+  document.querySelectorAll(".cmd-tab").forEach((btn) => {
+    btn.onclick = () => {
+      appState.activeCmdTab = btn.dataset.ctab;
+      document.querySelectorAll(".cmd-tab").forEach((b) => b.classList.toggle("active", b === btn));
+      loadSelectedIncidentDetail();
+    };
+  });
+
+  document.querySelectorAll(".chaos-cell[data-scenario]").forEach((btn) => {
+    btn.onclick = () => triggerChaos(btn.dataset.scenario, btn);
+  });
+
+  document.getElementById("btn-reset-target").onclick = async () => {
+    await apiFetch("/api/v1/chaos/reset?clear_db=false", { method: "POST" });
+    showToast("靶场已恢复健康基线 (v1.4.2-stable)");
+    await refreshAll();
+  };
+
+  document.getElementById("btn-clear-demo").onclick = async () => {
+    await apiFetch("/api/v1/chaos/reset?clear_db=true", { method: "POST" });
+    appState.selectedIncidentId = null;
+    showToast("已重置演示环境与历史事件");
+    await refreshAll();
+  };
+
+  document.getElementById("btn-open-kb").onclick = () => openModal("kb");
+  document.getElementById("btn-open-audit").onclick = () => openModal("audit");
+  document.getElementById("btn-close-modal").onclick = () => {
+    document.getElementById("modal-backdrop").classList.add("hidden");
+  };
+  document.getElementById("modal-backdrop").onclick = (e) => {
+    if (e.target.id === "modal-backdrop") {
+      document.getElementById("modal-backdrop").classList.add("hidden");
+    }
+  };
+  document.getElementById("modal-search").oninput = (e) => renderModalContent(e.target.value);
+
+  window.addEventListener("resize", () => {
+    if (appState.telemetry?.series) drawTelemetryChart(appState.telemetry.series);
+  });
+}
+
+bindEvents();
+updateClock();
+setInterval(updateClock, 1000);
+refreshAll();
+setInterval(refreshAll, 5000);

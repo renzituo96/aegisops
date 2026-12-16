@@ -1,0 +1,15 @@
+global:
+  resolve_timeout: 1m
+
+route:
+  receiver: "aegisops-webhook"
+  group_by: ["alertname", "service"]
+  group_wait: 5s
+  group_interval: 15s
+  repeat_interval: 5m
+
+receivers:
+  - name: "aegisops-webhook"
+    webhook_configs:
+      - url: "http://aegisops:8000/api/v1/alerts/webhook"
+        send_resolved: true

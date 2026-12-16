@@ -1,0 +1,34 @@
+id: rb-bad-release-rollback
+title: "新版本发布异常错误飙升 — 人工审批版本回滚 SOP"
+alert_names:
+  - DemoAppReleaseErrorSpike
+  - ReleaseErrorRateHigh
+  - High5xxAfterDeploy
+service: demo-app
+risk_level: L3
+remediation_action_id: rollback_release
+keywords:
+  - release
+  - deploy
+  - rollback
+  - buggy
+  - v2
+  - 500
+  - 版本
+  - 发布
+  - 回滚
+  - 变更
+symptoms:
+  - "新版本上线后核心业务接口 500 错误率突增 (>20%)"
+  - "变更记录显示近期刚发布新版本（如 v2.0.0-buggy）且报错堆栈指向新版本代码"
+diagnostic_steps:
+  - "调用 get_recent_deployments 关联近期变更记录"
+  - "调用 fetch_service_logs 验证报错堆栈与当前运行版本高度相关"
+  - "调用 query_prometheus_metrics 量化业务影响面"
+verification_check: "审批通过执行回滚后，验证运行版本切回 v1.4.2-stable 且错误率归零。"
+rollback_strategy: "版本回滚涉及生产业务状态变更，强制列为 L3 高危动作，必须人工审批并留存完整审计记录。"
+sop_markdown: |
+  ### 处置标准 (L3 高危变更 — 必须人工审批)
+  1. 关联发布记录与错误日志，确认错误由最新上线版本直接触发。
+  2. **禁止 AI 自动静默回滚**：由策略引擎强制拦截并生成 L3 审批单。
+  3. 值班 SRE 复核证据链并批准后，执行 `rollback_release` 回切稳定版本并验证恢复。

@@ -1,0 +1,31 @@
+id: rb-disk-log-bloat
+title: "日志目录空间暴涨安全清理 SOP"
+alert_names:
+  - DemoAppLogDiskHigh
+  - HighDiskUsage
+  - LogVolumeFull
+service: demo-app
+risk_level: L2
+remediation_action_id: clean_expired_logs
+keywords:
+  - disk
+  - log
+  - space
+  - bloat
+  - storage
+  - 磁盘
+  - 日志暴涨
+  - 空间不足
+symptoms:
+  - "demo_app_log_disk_usage_mb 超过安全阈值"
+  - "日志目录存在大体积 expired_*.log 或归档过期调试日志"
+diagnostic_steps:
+  - "调用 inspect_disk_and_logs 扫描受控日志目录并定位 Top 大文件"
+  - "调用 fetch_service_logs 确认是否存在日志轮转失败或 Debug 日志开启"
+verification_check: "清理后重新扫描受控日志目录，确认占用回落至阈值以下 (<10MB)。"
+rollback_strategy: "仅允许删除白名单目录内的过期 .log 文件，严禁越权删除业务数据目录。"
+sop_markdown: |
+  ### 处置标准 (L2 低危自愈)
+  1. 核验大文件位于受控安全日志白名单目录（防路径穿越）。
+  2. 执行 `clean_expired_logs` 清理过期调试日志，释放磁盘空间。
+  3. 复盘建议：补齐 logrotate 轮转策略与生产环境日志级别校验。
