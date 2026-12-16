@@ -16,6 +16,7 @@ from dataclasses import dataclass
 from datetime import datetime, timezone
 
 from app.config import Settings, get_settings
+from app.core.service_registry import ServiceRegistry, get_service_registry
 from app.database import Database, get_db, parse_iso
 from app.models import PolicyDecision, RiskLevel
 
@@ -60,6 +61,12 @@ ACTION_REGISTRY: dict[str, ActionSpec] = {
         min_risk_level=RiskLevel.L3,
         description="高危生产变更：将异常新版本回滚至上一稳定版本（强制人工审批）。",
     ),
+    "restart_database": ActionSpec(
+        action_id="restart_database",
+        title="恢复/重启有状态数据库实例",
+        min_risk_level=RiskLevel.L3,
+        description="高危数据层变更：重启或拉起有状态数据库容器（强制人工审批并校验业务读写）。",
+    ),
     "scale_service": ActionSpec(
         action_id="scale_service",
         title="调整服务副本数/限流配额",
@@ -74,9 +81,15 @@ RISK_ORDER = {RiskLevel.L1: 1, RiskLevel.L2: 2, RiskLevel.L3: 3}
 class PolicyGuard:
     """Enforces deterministic guardrails over every AI-recommended remediation."""
 
-    def __init__(self, db: Database | None = None, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        db: Database | None = None,
+        settings: Settings | None = None,
+        registry: ServiceRegistry | None = None,
+    ) -> None:
         self.db = db or get_db()
         self.settings = settings or get_settings()
+        self.registry = registry or get_service_registry()
 
     def evaluate(
         self,
@@ -106,8 +119,8 @@ class PolicyGuard:
                 reason="L1 只读观察策略：仅留存根因分析与通知，不执行写操作。",
             )
 
-        # 2. Target whitelist check
-        allowed_targets = self.settings.allowed_targets_list
+        # 2. Target whitelist check (Settings + CMDB services.yaml)
+        allowed_targets = self.registry.all_allowed_targets()
         if target not in allowed_targets:
             return PolicyDecision(
                 allowed=False,
@@ -117,12 +130,18 @@ class PolicyGuard:
                 reason=f"安全阻断：目标 '{target}' 不在允许操作白名单 ({', '.join(allowed_targets)}) 内。",
             )
 
-        # 3. Authoritative risk level override (LLM cannot downgrade L3 to L2!)
+        # 3. Authoritative risk level override (LLM cannot downgrade L3 or stateful_db!)
         overridden = False
         effective_risk = llm_risk_level
         if RISK_ORDER[spec.min_risk_level] > RISK_ORDER[llm_risk_level]:
             effective_risk = spec.min_risk_level
             overridden = True
+
+        stateful_override = False
+        if self.registry.is_stateful_db(target) and effective_risk != RiskLevel.L3:
+            effective_risk = RiskLevel.L3
+            overridden = True
+            stateful_override = True
 
         # 4. Circuit Breaker: check repeated failures in last 15 minutes
         recent_target_actions = self.db.get_recent_actions_for_target(
@@ -146,16 +165,18 @@ class PolicyGuard:
 
         # 5. L3 always requires human approval
         if effective_risk == RiskLevel.L3:
-            override_note = (
-                f"（护栏已将 AI 评估的 {llm_risk_level.value} 强制提级为 L3）" if overridden else ""
-            )
+            extra_note = ""
+            if stateful_override:
+                extra_note = f"（CMDB 识别 '{target}' 为有状态数据库 stateful_db，已强制提级为 L3）"
+            elif overridden:
+                extra_note = f"（护栏已将 AI 评估的 {llm_risk_level.value} 强制提级为 L3）"
             return PolicyDecision(
                 allowed=True,
                 effective_risk_level=RiskLevel.L3,
                 require_approval=True,
                 blocked=False,
                 overridden_from_llm=overridden,
-                reason=f"L3 高危变更拦截：{spec.title} 必须经值班运维人工审批后方可执行。{override_note}",
+                reason=f"L3 高危变更拦截：{spec.title} 必须经值班运维人工审批后方可执行。{extra_note}",
             )
 
         # 6. L2 Cooldown check (prevent restart flapping)

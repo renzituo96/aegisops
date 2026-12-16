@@ -15,6 +15,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings, get_settings
 from app.core.knowledge_base import RunbookKnowledgeBase
 from app.core.policy_guard import PolicyGuard
+from app.core.service_registry import ServiceRegistry
 from app.database import Database, set_db
 from app.main import app as aegis_app
 from app.models import RiskLevel
@@ -134,6 +135,18 @@ def test_policy_guard_security_invariants(tmp_path: Path) -> None:
     assert d_override.effective_risk_level == RiskLevel.L3
     assert d_override.require_approval is True
     assert d_override.overridden_from_llm is True
+
+    # 3b) CMDB Stateful DB Override: even restart_service targeting minishop-mysql MUST become L3!
+    reg = ServiceRegistry(settings=settings)
+    guard_cmdb = PolicyGuard(db=db, settings=settings, registry=reg)
+    d_db = guard_cmdb.evaluate(
+        action_id="restart_service", target="minishop-mysql", llm_risk_level=RiskLevel.L2
+    )
+    assert d_db.allowed
+    assert d_db.effective_risk_level == RiskLevel.L3
+    assert d_db.require_approval is True
+    assert d_db.overridden_from_llm is True
+    assert "stateful_db" in d_db.reason
 
     # 4) Circuit breaker trips after repeated failures
     inc = db.create_incident(
@@ -288,7 +301,7 @@ def test_e2e_alert_storm_noise_reduction_and_dashboard(live_env) -> None:
     assert tel.status_code == 200
     tel_body = tel.json()
     assert len(tel_body["series"]) >= 8
-    assert len(tel_body["containers"]) == 5
+    assert len(tel_body["containers"]) >= 5
     assert "risk_distribution" in metrics
     prom_text = client.get("/metrics").text
     assert "aegisops_noise_reduction_percent" in prom_text

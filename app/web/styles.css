@@ -169,6 +169,17 @@ html, body {
   border-color: rgba(148, 163, 184, 0.25);
   color: var(--muted);
 }
+.noc-btn-shop {
+  text-decoration: none;
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.14);
+  color: var(--green-soft);
+  font-weight: 500;
+}
+.noc-btn-shop:hover {
+  border-color: var(--green);
+  background: rgba(16, 185, 129, 0.24);
+}
 .noc-btn-approve {
   background: rgba(16, 185, 129, 0.2);
   border-color: rgba(16, 185, 129, 0.72);
@@ -362,22 +373,22 @@ html, body {
   display: inline-block;
 }
 
-/* Container Bars */
+/* Container Bars (compact for 7 real containers) */
 .container-bars {
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 5px;
 }
 .cbar-head {
   display: flex;
   justify-content: space-between;
-  font-size: 11px;
-  margin-bottom: 4px;
+  font-size: 10.5px;
+  margin-bottom: 2px;
 }
 .cbar-name { color: #cbd5e1; }
 .cbar-val { color: var(--muted); }
 .cbar-track {
-  height: 6px;
+  height: 5px;
   border-radius: 999px;
   background: rgba(148, 163, 184, 0.14);
   overflow: hidden;

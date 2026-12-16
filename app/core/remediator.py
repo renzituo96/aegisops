@@ -1,15 +1,20 @@
-"""Guarded Remediation Executor: Snapshot -> Execute -> Health Verify -> Auto-Rollback."""
+"""Guarded Remediation Executor: Snapshot -> Execute -> Health Verify -> Auto-Rollback.
+
+Supports both:
+- Configuration-driven CMDB services via Docker Engine (e.g. MiniShop Spring Boot / Nginx / MySQL)
+- Local target_app HTTP hooks for Windows development & unit testing
+"""
 
 from __future__ import annotations
 
 import asyncio
-from pathlib import Path
 from typing import Any
 
 import httpx
 
 from app.config import Settings, get_settings
 from app.core.diagnostic_tools import DiagnosticToolkit
+from app.core.service_registry import ServiceRegistry, get_service_registry
 from app.database import Database, get_db
 
 
@@ -21,10 +26,12 @@ class Remediator:
         db: Database | None = None,
         toolkit: DiagnosticToolkit | None = None,
         settings: Settings | None = None,
+        registry: ServiceRegistry | None = None,
     ) -> None:
         self.db = db or get_db()
         self.settings = settings or get_settings()
-        self.toolkit = toolkit or DiagnosticToolkit(self.settings)
+        self.registry = registry or get_service_registry()
+        self.toolkit = toolkit or DiagnosticToolkit(self.settings, self.registry)
 
     async def execute_action(self, action_record: dict[str, Any]) -> dict[str, Any]:
         """Run the 4-stage production remediation pipeline for an approved/L2 action."""
@@ -44,7 +51,7 @@ class Remediator:
         )
 
         # Stage 1: Capture pre-change snapshot for rollback safety
-        snapshot = await self._capture_snapshot()
+        snapshot = await self._capture_snapshot(target)
 
         # Stage 2: Execute whitelisted action
         try:
@@ -125,7 +132,10 @@ class Remediator:
             "rollback_output": rollback_msg,
         }
 
-    async def _capture_snapshot(self) -> dict[str, Any]:
+    async def _capture_snapshot(self, target: str) -> dict[str, Any]:
+        if self.settings.aegis_runtime_mode == "docker" and self.registry.get_service(target):
+            return {"mode": "cmdb_docker", "target": target}
+
         base = self.settings.target_app_url.rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=4.0) as client:
@@ -134,6 +144,7 @@ class Remediator:
                     data = resp.json()
                     active = set(data.get("active_faults", []))
                     return {
+                        "mode": "local",
                         "version": data.get("version", "v1.4.2-stable"),
                         "faults": {
                             k: (k in active)
@@ -150,14 +161,21 @@ class Remediator:
         return {}
 
     async def _dispatch_action(self, action_id: str, target: str) -> str:
-        base = self.settings.target_app_url.rstrip("/")
+        cmdb_svc = (
+            self.registry.get_service(target)
+            if self.settings.aegis_runtime_mode == "docker"
+            else None
+        )
 
-        if action_id == "restart_service":
-            # In Docker mode, prefer real Docker container restart when socket is available
+        if action_id in ("restart_service", "restart_database"):
+            if cmdb_svc is not None:
+                cname = str(cmdb_svc.get("container") or target)
+                return await self._docker_start_or_restart(cname)
             if self.settings.aegis_runtime_mode == "docker":
-                docker_msg = await self._try_docker_restart(target)
-                if docker_msg:
-                    return docker_msg
+                cname = target if target.startswith("aegis-") else f"aegis-{target}"
+                return await self._docker_start_or_restart(cname)
+            # Local mode fallback
+            base = self.settings.target_app_url.rstrip("/")
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(f"{base}/admin/restart")
                 resp.raise_for_status()
@@ -172,6 +190,10 @@ class Remediator:
             return self._clean_safe_log_dir()
 
         if action_id == "clear_upstream_fault":
+            if cmdb_svc is not None:
+                cname = str(cmdb_svc.get("container") or target)
+                return await self._docker_start_or_restart(cname)
+            base = self.settings.target_app_url.rstrip("/")
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(f"{base}/admin/clear_upstream")
                 resp.raise_for_status()
@@ -182,6 +204,7 @@ class Remediator:
             )
 
         if action_id == "rollback_release":
+            base = self.settings.target_app_url.rstrip("/")
             async with httpx.AsyncClient(timeout=8.0) as client:
                 resp = await client.post(f"{base}/admin/rollback")
                 resp.raise_for_status()
@@ -196,24 +219,25 @@ class Remediator:
 
         raise ValueError(f"Unsupported action_id: {action_id}")
 
-    async def _try_docker_restart(self, target: str) -> str | None:
-        """Restart whitelisted container via Docker SDK in docker mode."""
-        try:
+    async def _docker_start_or_restart(self, container_name: str) -> str:
+        """Start a stopped container or gracefully restart an unhealthy whitelisted container."""
+        allowed = self.registry.all_allowed_targets()
+        if container_name not in allowed:
+            raise PermissionError(f"Container '{container_name}' is not in CMDB/allowed whitelist")
+
+        def _do() -> str:
             import docker
 
-            container_name = target if target.startswith("aegis-") else f"aegis-{target}"
-            if container_name not in self.settings.allowed_targets_list and target not in self.settings.allowed_targets_list:
-                return None
+            client = docker.from_env()
+            c = client.containers.get(container_name)
+            prev_status = c.status
+            if prev_status != "running":
+                c.start()
+                return f"已通过 Docker Engine 拉起处于 {prev_status} 状态的受控容器 {container_name}。"
+            c.restart(timeout=10)
+            return f"已通过 Docker Engine 优雅重启受控容器 {container_name}。"
 
-            def _do_restart() -> str:
-                client = docker.from_env()
-                container = client.containers.get(container_name)
-                container.restart(timeout=5)
-                return f"已通过 Docker Engine 真实重启受控容器 {container_name}。"
-
-            return await asyncio.to_thread(_do_restart)
-        except Exception:
-            return None
+        return await asyncio.to_thread(_do)
 
     def _clean_safe_log_dir(self) -> str:
         safe_root = self.settings.safe_log_path.resolve()
@@ -223,7 +247,6 @@ class Remediator:
 
         for candidate in sorted(safe_root.glob("*.log")):
             resolved = candidate.resolve()
-            # Path traversal guardrail: strictly require child of safe_root
             if not resolved.is_relative_to(safe_root) or not resolved.is_file():
                 continue
             size = resolved.stat().st_size
@@ -239,10 +262,60 @@ class Remediator:
         )
 
     async def _verify_recovery(self, action_id: str, target: str) -> tuple[bool, str]:
-        """Poll target service health and specific fault telemetry to confirm recovery."""
-        max_attempts = 8 if self.settings.aegis_runtime_mode == "docker" else 3
-        delay = 1.2 if self.settings.aegis_runtime_mode == "docker" else 0.3
+        """CMDB-aware post-remediation verification (supports Java Spring Boot boot time & DB downstream check)."""
+        cmdb_svc = (
+            self.registry.get_service(target)
+            if self.settings.aegis_runtime_mode == "docker"
+            else None
+        )
 
+        if action_id == "clean_expired_logs":
+            await asyncio.sleep(0.3)
+            disk = await self.toolkit.inspect_disk_and_logs(target)
+            if disk.get("total_log_mb", 999) < 10.0:
+                return (
+                    True,
+                    f"恢复验证通过：受控日志目录占用已降至 {disk.get('total_log_mb')} MB (<10MB 安全水位)。",
+                )
+            return False, f"目录占用仍偏高: {disk.get('total_log_mb')} MB"
+
+        # CMDB Docker container verification (real HTTP/content/TCP probe!)
+        if cmdb_svc is not None and action_id in ("restart_service", "restart_database", "clear_upstream_fault"):
+            role = str(cmdb_svc.get("role", "stateless_app"))
+            # Java Spring Boot & MySQL need up to 45s to finish cold boot cleanly
+            max_attempts = 26 if role in ("stateless_app", "stateful_db") else 12
+            delay = 2.0 if role in ("stateless_app", "stateful_db") else 1.0
+            last_detail = "等待容器就绪"
+
+            for _ in range(max_attempts):
+                await asyncio.sleep(delay)
+                try:
+                    health = await self.toolkit.check_service_health(target)
+                    last_detail = str(health.get("probe_detail", ""))
+                    if health.get("healthy"):
+                        # For stateful DB recovery, ALSO verify primary backend API query succeeds!
+                        if role == "stateful_db":
+                            api_svc = self.registry.primary_api_service()
+                            if api_svc:
+                                api_h = await self.toolkit.check_service_health(api_svc["name"])
+                                if api_h.get("healthy"):
+                                    return (
+                                        True,
+                                        f"恢复验证通过：{target} ({last_detail}) 已恢复，且业务接口 {api_svc['name']} ({api_h.get('probe_detail')}, {api_h.get('latency_ms')}ms) 读写正常。",
+                                    )
+                                last_detail = f"{target} TCP 已通，等待 {api_svc['name']} 恢复({api_h.get('probe_detail')})"
+                                continue
+                        return (
+                            True,
+                            f"恢复验证通过：{target} {last_detail}，耗时 {health.get('latency_ms')}ms。",
+                        )
+                except Exception as exc:
+                    last_detail = f"探活暂不可达: {exc}"
+            return False, f"恢复验证超时（已等待 {int(max_attempts * delay)}s）：{last_detail}"
+
+        # Local target_app verification
+        max_attempts = 3
+        delay = 0.3
         last_reason = "未通过健康验证"
         for _ in range(max_attempts):
             await asyncio.sleep(delay)
@@ -259,15 +332,6 @@ class Remediator:
                         f"恢复验证通过：GET /health = 200 OK，内存={health.get('memory_usage_mb')}MB。",
                     )
                 last_reason = f"健康检查仍异常: HTTP {health.get('health_http_code')}"
-
-            elif action_id == "clean_expired_logs":
-                disk = await self.toolkit.inspect_disk_and_logs(target)
-                if disk.get("total_log_mb", 999) < 10.0:
-                    return (
-                        True,
-                        f"恢复验证通过：受控日志目录占用已降至 {disk.get('total_log_mb')} MB (<10MB 安全水位)。",
-                    )
-                last_reason = f"目录占用仍偏高: {disk.get('total_log_mb')} MB"
 
             elif action_id == "clear_upstream_fault":
                 if (
@@ -297,8 +361,8 @@ class Remediator:
         return False, f"恢复验证失败（已重试 {max_attempts} 次）：{last_reason}"
 
     async def _rollback(self, snapshot: dict[str, Any]) -> str:
-        if not snapshot:
-            return "无历史快照可回滚，已保留现场并升级人工介入。"
+        if not snapshot or snapshot.get("mode") == "cmdb_docker":
+            return "保留现场容器状态与日志，已停止自动重试并升级值班 SRE 人工介入。"
         base = self.settings.target_app_url.rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=5.0) as client:

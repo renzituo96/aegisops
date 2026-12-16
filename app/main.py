@@ -13,6 +13,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Gauge, generate_latest
 
 from app import __version__
 from app.api.routes import router as api_router
+from app.config import get_settings
 from app.core.telemetry import get_telemetry
 from app.database import get_db
 
@@ -48,6 +49,9 @@ AEGIS_PENDING_APPROVALS = Gauge(
     "aegisops_pending_approvals", "Current L3 actions awaiting human approval"
 )
 AEGIS_AVG_MTTR = Gauge("aegisops_avg_mttr_seconds", "Average incident MTTR in seconds")
+AEGIS_SAFE_LOG_DISK_MB = Gauge(
+    "aegisops_safe_log_disk_mb", "Disk usage of controlled safe log directory in MB"
+)
 
 app = FastAPI(
     title="AegisOps — AI全自动化智能诊断与分级自愈运维平台",
@@ -72,6 +76,13 @@ async def metrics() -> Response:
     AEGIS_ACTIVE_INCIDENTS.set(m["active_incidents"])
     AEGIS_PENDING_APPROVALS.set(m["pending_approvals"])
     AEGIS_AVG_MTTR.set(m["avg_mttr_seconds"])
+    safe_dir = get_settings().safe_log_path
+    disk_bytes = (
+        sum(f.stat().st_size for f in safe_dir.glob("*.log") if f.is_file())
+        if safe_dir.exists()
+        else 0
+    )
+    AEGIS_SAFE_LOG_DISK_MB.set(round(disk_bytes / (1024 * 1024), 2))
     return Response(content=generate_latest(), media_type=CONTENT_TYPE_LATEST)
 
 

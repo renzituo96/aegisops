@@ -18,6 +18,7 @@ from app.core.policy_guard import PolicyGuard
 from app.core.postmortem import finalize_postmortem_and_learn
 from app.core.rca_agent import RCAAgent
 from app.core.remediator import Remediator
+from app.core.service_registry import ServiceRegistry, get_service_registry
 from app.database import Database, get_db, parse_iso, utc_now_iso
 from app.models import AlertmanagerWebhookPayload, RiskLevel
 
@@ -32,15 +33,27 @@ def _elapsed_seconds(start_iso: str | None) -> float:
 class IncidentOrchestrator:
     """Coordinates the full autonomous diagnosis and guarded remediation lifecycle."""
 
-    def __init__(self, db: Database | None = None, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        db: Database | None = None,
+        settings: Settings | None = None,
+        registry: ServiceRegistry | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
         self.db = db or get_db()
+        self.registry = registry or get_service_registry()
         self.ingestor = AlertIngestor(db=self.db, settings=self.settings)
         self.kb = RunbookKnowledgeBase(db=self.db, settings=self.settings)
-        self.toolkit = DiagnosticToolkit(settings=self.settings)
-        self.rca_agent = RCAAgent(toolkit=self.toolkit, kb=self.kb, settings=self.settings)
-        self.policy_guard = PolicyGuard(db=self.db, settings=self.settings)
-        self.remediator = Remediator(db=self.db, toolkit=self.toolkit, settings=self.settings)
+        self.toolkit = DiagnosticToolkit(settings=self.settings, registry=self.registry)
+        self.rca_agent = RCAAgent(
+            toolkit=self.toolkit, kb=self.kb, settings=self.settings, registry=self.registry
+        )
+        self.policy_guard = PolicyGuard(
+            db=self.db, settings=self.settings, registry=self.registry
+        )
+        self.remediator = Remediator(
+            db=self.db, toolkit=self.toolkit, settings=self.settings, registry=self.registry
+        )
         self.notifier = Notifier(db=self.db, settings=self.settings)
 
     async def handle_webhook(

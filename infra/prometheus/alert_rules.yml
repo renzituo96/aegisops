@@ -1,46 +1,62 @@
 groups:
-  - name: aegisops-demo-app-alerts
+  - name: minishop-production-alerts
     rules:
-      - alert: DemoAppServiceDown
-        expr: demo_app_up == 0
+      - alert: MiniShopBackendDown
+        expr: probe_success{service="minishop-backend"} == 0
         for: 5s
         labels:
           severity: critical
-          service: demo-app
+          service: minishop-backend
+          project: minishop
           category: availability
         annotations:
-          summary: "订单服务 demo-app 健康检查不可用 (HTTP 503)"
-          description: "目标实例 {{ $labels.instance }} 的 demo_app_up 指标降为 0，可能发生内存溢出或进程僵死。"
+          summary: "MiniShop 后端服务不可用 (Spring Boot /api/categories/tree 探活失败)"
+          description: "黑盒探针检测到 minishop-backend 业务接口不可达或响应未返回 code=200，可能进程崩溃、OOM 或容器停止。"
 
-      - alert: DemoAppLogDiskHigh
-        expr: demo_app_log_disk_usage_mb > 30
+      - alert: MiniShopWebDown
+        expr: probe_success{service="minishop-web"} == 0
+        for: 5s
+        labels:
+          severity: critical
+          service: minishop-web
+          project: minishop
+          category: availability
+        annotations:
+          summary: "MiniShop 商城前端网关不可用 (Vue3 + Nginx :80 探活失败)"
+          description: "黑盒探针检测到 minishop-web 首页无法访问，用户无法打开商城页面。"
+
+      - alert: MiniShopMySQLDown
+        expr: probe_success{service="minishop-mysql"} == 0
+        for: 5s
+        labels:
+          severity: critical
+          service: minishop-mysql
+          project: minishop
+          category: database
+        annotations:
+          summary: "MiniShop 核心数据库 MySQL 8.0 端口不可达 (TCP 3306 失败)"
+          description: "有状态数据库容器 minishop-mysql 探测失败，涉及交易与商品核心数据，必须经 L3 人工审批处置。"
+
+      - alert: MiniShopBackendSlow
+        expr: probe_duration_seconds{service="minishop-backend"} > 2.0 and probe_success{service="minishop-backend"} == 1
+        for: 10s
+        labels:
+          severity: warning
+          service: minishop-backend
+          project: minishop
+          category: latency
+        annotations:
+          summary: "MiniShop 后端核心接口响应延迟过高 (>2s)"
+          description: "Spring Boot /api/categories/tree 探测耗时达到 {{ $value }}s，可能存在慢查询、JVM GC 或连接池阻塞。"
+
+      - alert: MiniShopLogDiskHigh
+        expr: aegisops_safe_log_disk_mb > 30
         for: 5s
         labels:
           severity: warning
-          service: demo-app
+          service: minishop-backend
+          project: minishop
           category: storage
         annotations:
-          summary: "应用日志目录空间占用过高 (>30MB 演示阈值)"
-          description: "实例 {{ $labels.instance }} 受控日志目录占用达到 {{ $value }}MB，存在磁盘打满风险。"
-
-      - alert: DemoAppUpstreamSlow5xx
-        expr: demo_app_upstream_5xx_rate > 0.2 or demo_app_request_latency_seconds > 2.0
-        for: 5s
-        labels:
-          severity: critical
-          service: demo-nginx
-          category: latency
-        annotations:
-          summary: "网关层 Nginx 出现大量上游 502 超时与高延迟"
-          description: "代理至 demo-app 的请求出现大量 502 超时，当前上游 P95 延迟超过 2 秒。"
-
-      - alert: DemoAppReleaseErrorSpike
-        expr: demo_app_release_error_rate > 0.2
-        for: 5s
-        labels:
-          severity: critical
-          service: demo-app
-          category: release
-        annotations:
-          summary: "新版本发布后核心接口 500 错误率突增 (>20%)"
-          description: "实例 {{ $labels.instance }} 在变更发布后业务错误率飙升至 {{ $value }}，疑似缺陷版本上线。"
+          summary: "宿主机受控日志目录空间占用过高 (>30MB 演练阈值)"
+          description: "受控日志目录占用达到 {{ $value }}MB，存在过期日志堆积打满磁盘风险。"

@@ -89,8 +89,8 @@ function formatShortTime(iso) {
 
 /* ================= 1. HEADER & SYSTEM INFO ================= */
 function renderSystemInfo(info, telemetry) {
-  const up = telemetry ? telemetry.containers_up : 5;
-  const total = telemetry ? telemetry.containers_total : 5;
+  const up = telemetry ? telemetry.containers_up : 7;
+  const total = telemetry ? telemetry.containers_total : 7;
   const mode = (info.runtime_mode || "local").toUpperCase();
   document.getElementById("hdr-cluster-text").textContent = `${mode} · ${up}/${total} UP`;
   document.getElementById("hdr-llm-text").textContent = `LLM: ${info.llm_model}`;
@@ -98,6 +98,14 @@ function renderSystemInfo(info, telemetry) {
   const prom = telemetry?.prometheus || { targets_up: 0, targets_total: 0 };
   document.getElementById("hdr-prom-text").textContent =
     prom.targets_total > 0 ? `PROM ${prom.targets_up}/${prom.targets_total} UP` : "PROM 5s";
+
+  const shopBtn = document.getElementById("btn-open-shop");
+  if (shopBtn) {
+    const entryPort = info.cmdb?.project?.entry_port || 80;
+    const host = window.location.hostname || "127.0.0.1";
+    shopBtn.href = entryPort === 80 ? `http://${host}/` : `http://${host}:${entryPort}/`;
+    shopBtn.textContent = info.cmdb?.project?.entry_label || "打开 MiniShop 商城";
+  }
 
   const g = info.guardrails || {};
   document.getElementById("guard-actions").textContent = `${(g.whitelisted_actions || []).length} 动作`;
@@ -258,19 +266,50 @@ function renderContainers(telemetry) {
   document.getElementById("host-swap-pct").textContent = `${Number(hm.swap_used_pct || 0).toFixed(1)}%`;
 }
 
-/* ================= 4. LIVE 2x3 SYMMETRICAL TOPOLOGY ================= */
+/* ================= 4. LIVE 2x3 SYMMETRICAL MINISHOP TOPOLOGY ================= */
 function updateTopology(telemetry, incidents) {
-  const t = telemetry?.target || {};
+  const svcs = telemetry?.services_health || {};
   const prom = telemetry?.prometheus || {};
-  const activeFaults = t.active_faults || [];
   const pendingL3 = incidents.find((i) => i.status === "awaiting_approval");
   const diagnosing = incidents.find((i) => ["diagnosing", "remediating", "verifying"].includes(i.status));
 
-  const appBox = document.getElementById("node-app-box");
-  const appDot = document.getElementById("node-app-dot");
-  const appPulse = document.getElementById("node-app-pulse");
-  const appVer = document.getElementById("node-app-ver");
-  const appStat = document.getElementById("node-app-stat");
+  const web = svcs["minishop-web"] || { healthy: true, latency_ms: 4, detail: "HTTP 200" };
+  const app = svcs["minishop-backend"] || { healthy: true, latency_ms: 18, detail: "HTTP 200" };
+  const db = svcs["minishop-mysql"] || { healthy: true, latency_ms: 2, detail: "TCP :3306 OPEN" };
+
+  const setNode = (prefix, ok, colorDown, statText) => {
+    const col = ok ? "#10b981" : colorDown;
+    const textCol = ok ? "#6ee7b7" : (colorDown === "#f59e0b" ? "#fcd34d" : "#fda4af");
+    const box = document.getElementById(`node-${prefix}-box`);
+    const dot = document.getElementById(`node-${prefix}-dot`);
+    const pulse = document.getElementById(`node-${prefix}-pulse`);
+    const stat = document.getElementById(`node-${prefix}-stat`);
+    if (box) box.setAttribute("stroke", col);
+    if (dot) dot.setAttribute("fill", col);
+    if (stat) { stat.textContent = statText; stat.setAttribute("fill", textCol); }
+    if (pulse) {
+      pulse.setAttribute("stroke", col);
+      pulse.setAttribute("opacity", ok ? "0" : "1");
+      if (!ok) pulse.classList.add("pulse-ring");
+      else if (prefix !== "app") pulse.classList.remove("pulse-ring");
+    }
+  };
+
+  setNode("web", web.healthy, "#f43f5e", web.healthy ? `${web.detail} · ${Math.round(web.latency_ms)}ms` : "容器停止 · DOWN");
+  setNode("app", app.healthy, "#f43f5e", app.healthy ? `code=200 · ${Math.round(app.latency_ms)}ms` : "接口不可达 · DOWN");
+  setNode("db", db.healthy, "#f59e0b", db.healthy ? `TCP :3306 · ${Math.round(db.latency_ms)}ms` : "数据库中断 · L3拦截");
+
+  const promStat = document.getElementById("node-prom-stat");
+  const aiStat = document.getElementById("node-ai-stat");
+  if (promStat && prom.targets_total > 0) {
+    promStat.textContent = `${prom.targets_up}/${prom.targets_total} 探针 UP · 5 Rules`;
+  }
+  if (aiStat) {
+    aiStat.textContent = appState.systemInfo
+      ? `${appState.systemInfo.llm_model} · 5 探针`
+      : "5 只读探针就绪";
+  }
+
   const remBox = document.getElementById("node-rem-box");
   const remDot = document.getElementById("node-rem-dot");
   const remStat = document.getElementById("node-rem-stat");
@@ -278,70 +317,36 @@ function updateTopology(telemetry, incidents) {
   const topoLabel = document.getElementById("topo-state-label");
   const guardEdge = document.getElementById("label-guard-edge");
   const healEdge = document.getElementById("label-heal-edge");
-  const promStat = document.getElementById("node-prom-stat");
-  const aiStat = document.getElementById("node-ai-stat");
-  const nginxStat = document.getElementById("node-nginx-stat");
+  const links = ["link-12", "link-23", "link-65", "link-54", "link-42"].map((id) => document.getElementById(id));
 
-  if (prom.targets_total > 0) {
-    promStat.textContent = `${prom.targets_up}/${prom.targets_total} UP · 4 Rules`;
-  }
-  aiStat.textContent = appState.systemInfo
-    ? `${appState.systemInfo.llm_model} · 5 探针`
-    : "5 只读探针就绪";
-
-  const version = t.version || "v1.4.2-stable";
-  const latMs = Math.round(Number(t.request_latency_seconds || 0.045) * 1000);
-  const errPct = (Number(t.error_rate_ratio || 0) * 100).toFixed(1);
-  const diskMb = Number(t.log_disk_usage_mb || 0).toFixed(1);
-
-  const flowLinks = ["link-12", "link-36", "link-65", "link-54", "link-42"].map((id) =>
-    document.getElementById(id)
-  );
-
-  if (pendingL3 || activeFaults.includes("bad_release")) {
+  if (pendingL3 || !db.healthy) {
     const col = "#f59e0b";
-    appBox.setAttribute("stroke", col); appDot.setAttribute("fill", col); appPulse.setAttribute("stroke", col);
-    appVer.textContent = `ver: ${version}`; appVer.setAttribute("fill", "#fcd34d");
-    appStat.textContent = `500错误率 ${errPct}%`; appStat.setAttribute("fill", "#fda4af");
     remBox.setAttribute("stroke", col); remDot.setAttribute("fill", col);
     remStat.textContent = "等待 L3 人工签批"; remStat.setAttribute("fill", "#fcd34d");
-    guardStat.textContent = "拦截 L3 rollback"; guardStat.setAttribute("fill", "#fcd34d");
-    topoLabel.textContent = `● 检测到 L3 高危变更故障 (${version})`; topoLabel.style.color = col;
-    guardEdge.textContent = "L3拦截"; guardEdge.setAttribute("fill", "#fcd34d");
-    healEdge.textContent = "等待审批执行回滚"; healEdge.setAttribute("fill", "#fcd34d");
-    nginxStat.textContent = "代理中 · 上游 500"; nginxStat.setAttribute("fill", "#fcd34d");
-    flowLinks.forEach((l) => l.setAttribute("stroke", col));
-  } else if (!t.healthy || activeFaults.length > 0 || diagnosing) {
+    guardStat.textContent = "有状态库强制 L3 拦截"; guardStat.setAttribute("fill", "#fcd34d");
+    topoLabel.textContent = "● MySQL 核心数据库中断 · L3 审批拦截"; topoLabel.style.color = col;
+    guardEdge.textContent = "L3 拦截"; guardEdge.setAttribute("fill", "#fcd34d");
+    healEdge.textContent = "待人工审批拉起数据库"; healEdge.setAttribute("fill", "#fcd34d");
+    links.forEach((l) => l && l.setAttribute("stroke", col));
+  } else if (!app.healthy || !web.healthy || diagnosing) {
     const col = "#f43f5e";
-    appBox.setAttribute("stroke", col); appDot.setAttribute("fill", col); appPulse.setAttribute("stroke", col);
-    appVer.textContent = `ver: ${version}`; appVer.setAttribute("fill", "#fda4af");
-    appStat.textContent = activeFaults.includes("disk_log_bloat")
-      ? `日志占用 ${diskMb}MB`
-      : activeFaults.includes("upstream_latency")
-        ? `延迟 ${latMs}ms · 502`
-        : "HTTP 503 · OOM";
-    appStat.setAttribute("fill", "#fda4af");
     remBox.setAttribute("stroke", "#38bdf8"); remDot.setAttribute("fill", "#38bdf8");
-    remStat.textContent = "L2 自动自愈执行中"; remStat.setAttribute("fill", "#7dd3fc");
-    guardStat.textContent = "L2 白名单策略放行"; guardStat.setAttribute("fill", "#7dd3fc");
-    topoLabel.textContent = `● 检测到异常 (${activeFaults.join(",") || "处理中"})`; topoLabel.style.color = col;
-    guardEdge.textContent = "L2放行"; guardEdge.setAttribute("fill", "#7dd3fc");
-    healEdge.textContent = "自动修复与健康验证"; healEdge.setAttribute("fill", "#7dd3fc");
-    nginxStat.textContent = "代理异常 · 5xx"; nginxStat.setAttribute("fill", "#fda4af");
-    flowLinks.forEach((l) => l.setAttribute("stroke", col));
+    remStat.textContent = "Docker 自动拉起与验活"; remStat.setAttribute("fill", "#7dd3fc");
+    guardStat.textContent = "L2 无状态白名单放行"; guardStat.setAttribute("fill", "#7dd3fc");
+    const downList = [!app.healthy ? "minishop-backend" : "", !web.healthy ? "minishop-web" : ""].filter(Boolean).join(",");
+    topoLabel.textContent = `● 检测到异常 (${downList || "处理中"})`; topoLabel.style.color = col;
+    guardEdge.textContent = "L2 放行"; guardEdge.setAttribute("fill", "#7dd3fc");
+    healEdge.textContent = "自动拉起容器并验活"; healEdge.setAttribute("fill", "#7dd3fc");
+    links.forEach((l) => l && l.setAttribute("stroke", col));
   } else {
     const col = "#10b981";
-    appBox.setAttribute("stroke", col); appDot.setAttribute("fill", col); appPulse.setAttribute("stroke", col);
-    appVer.textContent = `ver: ${version}`; appVer.setAttribute("fill", "#6ee7b7");
-    appStat.textContent = `200 OK · ${latMs}ms`; appStat.setAttribute("fill", "#6ee7b7");
     remBox.setAttribute("stroke", col); remDot.setAttribute("fill", col);
     remStat.textContent = "健康验证正常 · 就绪"; remStat.setAttribute("fill", "#6ee7b7");
-    guardStat.textContent = "确定性安全护栏运行中"; guardStat.setAttribute("fill", "#6ee7b7");
-    topoLabel.textContent = `● 全链路健康运行 (${version})`; topoLabel.style.color = col;
+    guardStat.textContent = "确定性安全拦截开启"; guardStat.setAttribute("fill", "#6ee7b7");
+    topoLabel.textContent = "● MiniShop 全链路健康运行"; topoLabel.style.color = col;
     guardEdge.textContent = "护栏就绪"; guardEdge.setAttribute("fill", "#6ee7b7");
-    healEdge.textContent = "自动自愈与验证闭环"; healEdge.setAttribute("fill", "#6ee7b7");
-    nginxStat.textContent = "代理正常 · 200 OK"; nginxStat.setAttribute("fill", "#6ee7b7");
-    flowLinks.forEach((l) => l.setAttribute("stroke", col));
+    healEdge.textContent = "Docker 受控自愈与业务验活"; healEdge.setAttribute("fill", "#6ee7b7");
+    links.forEach((l) => l && l.setAttribute("stroke", col));
   }
 }
 

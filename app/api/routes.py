@@ -1,7 +1,8 @@
-"""REST API endpoints for webhooks, incidents, L3 approvals, chaos drills, audit, and KB."""
+"""REST API endpoints for webhooks, incidents, L3 approvals, CMDB chaos drills, audit, and KB."""
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 import httpx
@@ -10,6 +11,7 @@ from fastapi import APIRouter, BackgroundTasks, HTTPException, Query
 from app.config import get_settings
 from app.core.orchestrator import IncidentOrchestrator
 from app.core.policy_guard import ACTION_REGISTRY
+from app.core.service_registry import get_service_registry
 from app.core.telemetry import get_telemetry
 from app.database import get_db
 from app.models import (
@@ -23,35 +25,45 @@ router = APIRouter(prefix="/api/v1", tags=["AegisOps"])
 
 
 def _get_orchestrator() -> IncidentOrchestrator:
-    return IncidentOrchestrator(db=get_db(), settings=get_settings())
+    return IncidentOrchestrator(
+        db=get_db(), settings=get_settings(), registry=get_service_registry()
+    )
 
 
 @router.get("/system/info")
 async def system_info() -> dict[str, Any]:
-    """Return runtime mode, LLM engine configuration, guardrails, and live target health."""
+    """Return runtime mode, CMDB registry, LLM engine, guardrails, and live target health."""
     settings = get_settings()
-    target_health: dict[str, Any] = {"reachable": False}
-    try:
-        async with httpx.AsyncClient(timeout=2.5) as client:
-            resp = await client.get(f"{settings.target_app_url.rstrip('/')}/internal/status")
-            if resp.status_code == 200:
-                target_health = {"reachable": True, **resp.json()}
-    except Exception as exc:
-        target_health = {"reachable": False, "error": str(exc)}
+    registry = get_service_registry()
+    collector = get_telemetry()
+
+    if settings.aegis_runtime_mode == "docker" and registry.services:
+        snap = collector.snapshot()
+        target_health = snap.get("target", {"reachable": True})
+    else:
+        target_health = {"reachable": False}
+        try:
+            async with httpx.AsyncClient(timeout=2.5) as client:
+                resp = await client.get(f"{settings.target_app_url.rstrip('/')}/internal/status")
+                if resp.status_code == 200:
+                    target_health = {"reachable": True, **resp.json()}
+        except Exception as exc:
+            target_health = {"reachable": False, "error": str(exc)}
 
     return {
         "name": "AegisOps",
-        "version": "1.0.0",
+        "version": "2.0.0",
         "runtime_mode": settings.aegis_runtime_mode,
         "llm_mode_configured": settings.aegis_llm_mode,
         "llm_mode_effective": settings.effective_llm_mode,
         "llm_model": settings.llm_model if settings.effective_llm_mode == "openai" else "local-expert-engine",
         "llm_base_url": settings.llm_base_url if settings.effective_llm_mode == "openai" else "built-in",
+        "cmdb": registry.to_dict(),
         "guardrails": {
             "auto_remediate_l2": settings.auto_remediate_l2,
             "cooldown_seconds": settings.remediation_cooldown_seconds,
             "circuit_breaker_max_failures": settings.circuit_breaker_max_failures,
-            "allowed_targets": settings.allowed_targets_list,
+            "allowed_targets": registry.all_allowed_targets(),
             "whitelisted_actions": [
                 {
                     "action_id": a.action_id,
@@ -73,7 +85,7 @@ async def dashboard_metrics() -> dict[str, Any]:
 
 @router.get("/telemetry/live")
 async def live_telemetry() -> dict[str, Any]:
-    """Return real-time latency/5xx curve, container memory/CPU stats, and host RAM."""
+    """Return real-time latency/5xx curve, CMDB container stats, and host RAM."""
     collector = get_telemetry()
     if collector.has_data:
         return collector.snapshot()
@@ -150,9 +162,42 @@ async def list_knowledge() -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------
-# Built-in Chaos Lab (5 interview-ready reproducible fault drill scenarios)
+# Chaos Drill Scenarios (Real CMDB MiniShop Containers + Local Dev Scenarios)
 # ------------------------------------------------------------------------------
-SCENARIO_ALERT_TEMPLATES: dict[str, dict[str, Any]] = {
+CMDB_DRILL_SPECS: dict[str, dict[str, Any]] = {
+    "minishop_backend_down": {
+        "container": "minishop-backend",
+        "instance": "http://minishop-backend:8080/api/categories/tree",
+        "alertname": "MiniShopBackendDown",
+        "service": "minishop-backend",
+        "severity": "critical",
+        "category": "availability",
+        "summary": "MiniShop 后端服务不可用 (Spring Boot /api/categories/tree 探活失败)",
+        "description": "黑盒探针检测到 minishop-backend 业务接口不可达或未返回 code=200，容器可能已异常停止。",
+    },
+    "minishop_web_down": {
+        "container": "minishop-web",
+        "instance": "http://minishop-web:80/",
+        "alertname": "MiniShopWebDown",
+        "service": "minishop-web",
+        "severity": "critical",
+        "category": "availability",
+        "summary": "MiniShop 商城前端网关不可用 (Vue3 + Nginx :80 探活失败)",
+        "description": "黑盒探针检测到 minishop-web 首页不可访问，用户无法打开商城。",
+    },
+    "minishop_mysql_down": {
+        "container": "minishop-mysql",
+        "instance": "minishop-mysql:3306",
+        "alertname": "MiniShopMySQLDown",
+        "service": "minishop-mysql",
+        "severity": "critical",
+        "category": "database",
+        "summary": "MiniShop 核心数据库 MySQL 8.0 端口不可达 (TCP 3306 失败)",
+        "description": "有状态数据库容器 minishop-mysql 探测失败，必须走 L3 人工审批恢复流程。",
+    },
+}
+
+LOCAL_ALERT_TEMPLATES: dict[str, dict[str, Any]] = {
     "service_crash": {
         "alertname": "DemoAppServiceDown",
         "service": "demo-app",
@@ -188,15 +233,68 @@ SCENARIO_ALERT_TEMPLATES: dict[str, dict[str, Any]] = {
 }
 
 
+def _create_controlled_expired_logs(safe_dir) -> float:
+    safe_dir.mkdir(parents=True, exist_ok=True)
+    chunk = (
+        "2026-12-01T02:14:09Z [DEBUG] [minishop-backend] "
+        "verbose_sql_trace=SELECT * FROM trade_order WHERE status=1 payload="
+        + ("x" * 920)
+        + "\n"
+    ).encode("utf-8")
+    for idx in range(1, 4):
+        fpath = safe_dir / f"expired_debug_trace_202611{idx:02d}.log"
+        with open(fpath, "wb") as fp:
+            for _ in range(16000):
+                fp.write(chunk)
+    total = sum(p.stat().st_size for p in safe_dir.glob("*.log") if p.is_file())
+    return round(total / (1024 * 1024), 2)
+
+
+def _stop_whitelisted_container(container_name: str) -> str:
+    import docker
+
+    client = docker.from_env()
+    c = client.containers.get(container_name)
+    c.stop(timeout=5)
+    return f"stopped {container_name}"
+
+
+def _ensure_cmdb_containers_running() -> list[str]:
+    import docker
+
+    registry = get_service_registry()
+    client = docker.from_env()
+    started: list[str] = []
+    # Boot stateful DBs first, then stateless apps, then gateways
+    order = {"stateful_db": 0, "stateless_app": 1, "gateway": 2}
+    ordered = sorted(registry.services, key=lambda s: order.get(str(s.get("role")), 5))
+    for svc in ordered:
+        cname = str(svc.get("container") or svc.get("name"))
+        try:
+            c = client.containers.get(cname)
+            if c.status != "running":
+                c.start()
+                started.append(cname)
+        except Exception:
+            continue
+    return started
+
+
 @router.post("/chaos/trigger")
 async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
-    """Inject a controlled fault into target_app and optionally dispatch its Alertmanager alert."""
+    """Trigger a controlled chaos drill on onboarded CMDB containers or local target_app."""
     settings = get_settings()
+    registry = get_service_registry()
     orch = _get_orchestrator()
     scenario = req.scenario
 
-    # Scenario 5: Alert Storm noise-reduction benchmark (20 noisy alerts -> 1 incident)
+    # 1) Alert Storm 20x benchmark (universal across local & docker)
     if scenario == "alert_storm":
+        primary_svc = (
+            (registry.primary_api_service() or {}).get("name", "minishop-backend")
+            if settings.aegis_runtime_mode == "docker"
+            else "demo-app"
+        )
         alerts: list[AlertItem] = []
         for idx in range(1, 21):
             alerts.append(
@@ -204,8 +302,8 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
                     status="firing",
                     labels={
                         "alertname": "AlertStormSynthetic" if idx <= 14 else "HighNoiseWarning",
-                        "service": "demo-app",
-                        "instance": f"demo-app-pod-{idx % 4}:8001",
+                        "service": primary_svc,
+                        "instance": f"{primary_svc}-pod-{idx % 4}",
                         "severity": "warning",
                         "category": "noise-drill",
                         "storm_group": "drill-storm-batch-1",
@@ -219,20 +317,86 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
             )
         payload = AlertmanagerWebhookPayload(status="firing", alerts=alerts)
         res = await orch.handle_webhook(payload, sync=True)
-        return {
-            "ok": True,
-            "scenario": "alert_storm",
-            "mode": "instant_webhook",
-            "result": res,
-        }
+        return {"ok": True, "scenario": "alert_storm", "mode": "instant_webhook", "result": res}
 
-    if scenario not in SCENARIO_ALERT_TEMPLATES:
-        raise HTTPException(
-            status_code=400,
-            detail=f"Unknown scenario '{scenario}'. Valid: {list(SCENARIO_ALERT_TEMPLATES) + ['alert_storm']}",
+    # 2) Real CMDB Container Stop Drills (MiniShop Backend / Web / MySQL)
+    if scenario in CMDB_DRILL_SPECS:
+        spec = CMDB_DRILL_SPECS[scenario]
+        if settings.aegis_runtime_mode != "docker":
+            raise HTTPException(
+                status_code=400, detail=f"场景 {scenario} 需要在 Docker 生产模式下运行。"
+            )
+        try:
+            await asyncio.to_thread(_stop_whitelisted_container, spec["container"])
+        except Exception as exc:
+            raise HTTPException(
+                status_code=502, detail=f"停止目标容器 {spec['container']} 失败: {exc}"
+            ) from exc
+
+        if not req.trigger_alert:
+            return {
+                "ok": True,
+                "scenario": scenario,
+                "mode": "wait_for_prometheus",
+                "message": f"已停止真实容器 {spec['container']}，等待 Blackbox + Prometheus 探测并在约 12 秒后触发告警。",
+            }
+
+        payload = AlertmanagerWebhookPayload(
+            status="firing",
+            alerts=[
+                AlertItem(
+                    status="firing",
+                    labels={
+                        "alertname": spec["alertname"],
+                        "service": spec["service"],
+                        "instance": spec["instance"],
+                        "severity": spec["severity"],
+                        "category": spec["category"],
+                    },
+                    annotations={"summary": spec["summary"], "description": spec["description"]},
+                )
+            ],
         )
+        res = await orch.handle_webhook(payload, sync=True)
+        return {"ok": True, "scenario": scenario, "mode": "instant_webhook", "result": res}
 
-    # Inject real fault into target_app
+    # 3) Controlled Disk Log Bloat (works cleanly in Docker mode without demo-app!)
+    if scenario == "disk_log_bloat" and settings.aegis_runtime_mode == "docker":
+        disk_mb = await asyncio.to_thread(_create_controlled_expired_logs, settings.safe_log_path)
+        if not req.trigger_alert:
+            return {
+                "ok": True,
+                "scenario": scenario,
+                "mode": "wait_for_prometheus",
+                "message": f"已在受控日志目录生成 {disk_mb}MB 过期日志，等待 Prometheus 触发 MiniShopLogDiskHigh 告警。",
+            }
+        primary_svc = (registry.primary_api_service() or {}).get("name", "minishop-backend")
+        payload = AlertmanagerWebhookPayload(
+            status="firing",
+            alerts=[
+                AlertItem(
+                    status="firing",
+                    labels={
+                        "alertname": "MiniShopLogDiskHigh",
+                        "service": primary_svc,
+                        "instance": primary_svc,
+                        "severity": "warning",
+                        "category": "storage",
+                    },
+                    annotations={
+                        "summary": f"受控日志目录空间占用过高 ({disk_mb}MB > 30MB 阈值)",
+                        "description": "受控日志目录堆积大量未轮转调试日志，存在磁盘打满风险。",
+                    },
+                )
+            ],
+        )
+        res = await orch.handle_webhook(payload, sync=True)
+        return {"ok": True, "scenario": scenario, "mode": "instant_webhook", "result": res}
+
+    # 4) Local simulated target_app drills (Windows development & automated pytest)
+    if scenario not in LOCAL_ALERT_TEMPLATES:
+        raise HTTPException(status_code=400, detail=f"Unknown scenario '{scenario}'")
+
     base = settings.target_app_url.rstrip("/")
     try:
         async with httpx.AsyncClient(timeout=8.0) as client:
@@ -242,7 +406,7 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
     except Exception as exc:
         raise HTTPException(
             status_code=502,
-            detail=f"无法连接模拟业务靶场 ({base})，请确认 target_app 已启动: {exc}",
+            detail=f"无法连接本地模拟靶场 ({base})，请确认 target_app 已启动: {exc}",
         ) from exc
 
     if not req.trigger_alert:
@@ -250,11 +414,10 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
             "ok": True,
             "scenario": scenario,
             "mode": "wait_for_prometheus",
-            "message": "已向靶场注入真实故障，等待 Prometheus 采集并在约 10~15 秒后经 Alertmanager 推送告警。",
             "target_status": target_res.get("status"),
         }
 
-    tpl = SCENARIO_ALERT_TEMPLATES[scenario]
+    tpl = LOCAL_ALERT_TEMPLATES[scenario]
     payload = AlertmanagerWebhookPayload(
         status="firing",
         alerts=[
@@ -267,10 +430,7 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
                     "severity": tpl["severity"],
                     "category": tpl["category"],
                 },
-                annotations={
-                    "summary": tpl["summary"],
-                    "description": tpl["description"],
-                },
+                annotations={"summary": tpl["summary"], "description": tpl["description"]},
             )
         ],
     )
@@ -288,17 +448,38 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
 async def reset_chaos_environment(
     clear_db: bool = Query(default=False, description="Also clear SQLite demo history"),
 ) -> dict[str, Any]:
-    """Restore target_app to healthy baseline and optionally wipe demo records."""
+    """Ensure all CMDB containers are running, clean expired logs, and optionally clear SQLite history."""
     settings = get_settings()
+    restarted: list[str] = []
     target_reset = False
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            resp = await client.post(f"{settings.target_app_url.rstrip('/')}/chaos/reset")
-            target_reset = resp.status_code == 200
-    except Exception:
-        target_reset = False
+
+    # Always clean synthetic expired logs in SAFE_LOG_DIR
+    for p in settings.safe_log_path.glob("expired_*.log"):
+        try:
+            p.unlink()
+        except OSError:
+            pass
+
+    if settings.aegis_runtime_mode == "docker":
+        try:
+            restarted = await asyncio.to_thread(_ensure_cmdb_containers_running)
+            target_reset = True
+        except Exception:
+            target_reset = False
+    else:
+        try:
+            async with httpx.AsyncClient(timeout=5.0) as client:
+                resp = await client.post(f"{settings.target_app_url.rstrip('/')}/chaos/reset")
+                target_reset = resp.status_code == 200
+        except Exception:
+            target_reset = False
 
     if clear_db:
         get_db().reset_demo_data()
 
-    return {"ok": True, "target_reset": target_reset, "db_cleared": clear_db}
+    return {
+        "ok": True,
+        "target_reset": target_reset,
+        "containers_restarted": restarted,
+        "db_cleared": clear_db,
+    }

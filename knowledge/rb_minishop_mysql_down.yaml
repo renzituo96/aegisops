@@ -1,0 +1,29 @@
+id: rb-minishop-mysql-down
+title: "MiniShop MySQL 8.0 有状态数据库中断 — 强制 L3 人工审批 SOP"
+alert_names:
+  - MiniShopMySQLDown
+service: minishop-mysql
+risk_level: L3
+remediation_action_id: restart_database
+keywords:
+  - minishop-mysql
+  - mysql
+  - database
+  - 3306
+  - db
+  - 数据库
+  - 数据库中断
+symptoms:
+  - "Blackbox 探针 probe_success{service='minishop-mysql'} == 0 (TCP 3306 不可达)"
+  - "minishop-mysql 容器停止或异常退出，同时可能引发 minishop-backend 报错 Communications link failure"
+diagnostic_steps:
+  - "调用 check_service_health 核查 minishop-mysql 容器状态与 TCP 3306 连通性"
+  - "调用 fetch_service_logs 读取 MySQL 错误日志排查 OOM、锁表或磁盘空间不足"
+  - "调用 inspect_disk_and_logs 核验宿主机磁盘剩余空间"
+verification_check: "经 SRE 人工审批执行 restart_database 后，验证 TCP 3306 恢复监听且 minishop-backend 核心查询恢复 200。"
+rollback_strategy: "有状态数据库严禁 AI 自动静默重启！若存在 InnoDB 损坏或磁盘满风险，人工在审批网关拒绝并先做数据备份。"
+sop_markdown: |
+  ### 处置标准 (L3 有状态数据库高危变更 — 强制人工审批)
+  1. CMDB 已将 `minishop-mysql` 标记为 `role: stateful_db`，任何针对该容器的写操作均被 `PolicyGuard` 强制提级为 **L3**。
+  2. AI 完成容器状态、MySQL 错误日志与磁盘空间只读排查后，挂起生成 L3 审批工单。
+  3. 运维人员复核无数据损坏风险并批准后，执行 `restart_database` 恢复数据库并验证业务读写正常。

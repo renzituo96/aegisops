@@ -1,12 +1,4 @@
-"""AI Root Cause Analysis (RCA) Agent with ReAct Tool-Calling and Graceful Fallback.
-
-Supports:
-1. Any OpenAI-compatible LLM (DeepSeek, Qwen/DashScope, SiliconFlow, OpenAI)
-   via bounded multi-turn function calling over strictly READ-ONLY diagnostic tools.
-2. Deterministic Local Expert Engine (used in mock mode or automatic graceful degradation
-   if external LLM API is unconfigured or unavailable) — STILL executes the exact same
-   live read-only diagnostic probes so all evidence is 100% real.
-"""
+"""AI Root Cause Analysis (RCA) Agent with ReAct Tool-Calling and Graceful Fallback."""
 
 from __future__ import annotations
 
@@ -18,6 +10,7 @@ from app.config import Settings, get_settings
 from app.core.diagnostic_tools import READONLY_TOOL_SCHEMAS, DiagnosticToolkit
 from app.core.knowledge_base import RunbookKnowledgeBase
 from app.core.policy_guard import ACTION_REGISTRY
+from app.core.service_registry import ServiceRegistry, get_service_registry
 from app.models import DiagnosticStep, RCAResult, RiskLevel
 
 ALLOWED_ACTIONS_DOC = "\n".join(
@@ -26,20 +19,22 @@ ALLOWED_ACTIONS_DOC = "\n".join(
 )
 
 SYSTEM_PROMPT = f"""你是 AegisOps 平台的资深 SRE 智能根因分析专家 (RCA Agent)。
-你的任务是基于告警信息、历史 Runbook 知识库，以及调用只读诊断工具获取的真实指标、日志、磁盘与发布记录，做出严谨的根因分析。
+你的任务是基于告警信息、CMDB 纳管服务清单、历史 Runbook 知识库，以及调用只读诊断工具获取的真实指标、容器状态与日志，做出严谨的根因分析。
 
 严格安全规范：
 1. 你必须先调用至少 2 个只读诊断工具核实实时指标/日志/状态，禁止凭空臆断；为了缩短 MTTD 诊断耗时，推荐在第一轮直接并行调用多个相关只读工具（例如同时调用 check_service_health、query_prometheus_metrics、fetch_service_logs，若涉及磁盘/发布可一并调用 inspect_disk_and_logs 或 get_recent_deployments）。
 2. 你严禁输出任何自由 Shell 命令；你只能从以下受控白名单动作中选择一个 `recommended_action`：
 {ALLOWED_ACTIONS_DOC}
-3. 完成诊断后，请直接输出一个严格合法的 JSON 对象（不要附加额外解释），字段如下：
+3. 若故障目标是有状态数据库（如 minishop-mysql，role=stateful_db），必须选择 `restart_database` 且风险等级标记为 `L3`（严禁自动静默重启数据库）。
+4. `action_params.target` 必须精确填写受故障影响的真实服务/容器名（例如 `minishop-backend`、`minishop-web`、`minishop-mysql` 或 `demo-app`）。
+5. 完成诊断后，请直接输出一个严格合法的 JSON 对象（不要附加额外解释），字段如下：
 {{
   "root_cause": "简洁准确的中文根因结论",
   "evidence": ["基于工具返回的具体量化证据1", "证据2", "证据3"],
   "impact": "对业务与用户的影响面评估",
   "confidence": 0.92,
   "recommended_action": "白名单动作ID之一",
-  "action_params": {{"target": "demo-app"}},
+  "action_params": {{"target": "真实服务名"}},
   "risk_level": "L1 | L2 | L3",
   "reasoning_summary": "从告警现象 -> 证据关联 -> 根因定位 -> 推荐动作的简要推理链"
 }}
@@ -66,9 +61,11 @@ class RCAAgent:
         toolkit: DiagnosticToolkit | None = None,
         kb: RunbookKnowledgeBase | None = None,
         settings: Settings | None = None,
+        registry: ServiceRegistry | None = None,
     ) -> None:
         self.settings = settings or get_settings()
-        self.toolkit = toolkit or DiagnosticToolkit(self.settings)
+        self.registry = registry or get_service_registry()
+        self.toolkit = toolkit or DiagnosticToolkit(self.settings, self.registry)
         self.kb = kb or RunbookKnowledgeBase(settings=self.settings)
 
     async def diagnose(
@@ -77,7 +74,6 @@ class RCAAgent:
         alertname = incident.get("alertname", "UnknownAlert")
         service = incident.get("service", "demo-app")
         title = incident.get("title", alertname)
-        severity = incident.get("severity", "warning")
 
         matched_runbooks = self.kb.search(
             query=f"{title} {alertname} {service}",
@@ -93,11 +89,10 @@ class RCAAgent:
                     matched_runbooks=matched_runbooks,
                 )
             except Exception as exc:
-                # Graceful degradation: never leave an incident unanalyzed if LLM API fails
                 rca, trace = await self._diagnose_local_expert(
                     incident=incident,
                     matched_runbooks=matched_runbooks,
-                    engine_label=f"local_expert_fallback (LLM不可用自动降级: {type(exc).__name__})",
+                    engine_label=f"local_expert_fallback (LLM降级: {type(exc).__name__})",
                 )
                 return rca, trace, matched_runbooks
 
@@ -137,6 +132,19 @@ class RCAAgent:
             ensure_ascii=False,
         )
 
+        cmdb_summary = json.dumps(
+            [
+                {
+                    "name": s.get("name"),
+                    "role": s.get("role"),
+                    "upstream": s.get("upstream"),
+                    "allowed_actions": s.get("allowed_actions"),
+                }
+                for s in self.registry.services
+            ],
+            ensure_ascii=False,
+        )
+
         user_prompt = (
             f"收到新告警事件，请开始排障：\n"
             f"- Incident ID: {incident['id']}\n"
@@ -145,6 +153,7 @@ class RCAAgent:
             f"- Severity: {incident['severity']}\n"
             f"- Summary: {incident['title']}\n"
             f"- Alert Count (收敛后计数): {incident.get('alert_count', 1)}\n\n"
+            f"当前 CMDB 纳管服务档案：\n{cmdb_summary}\n\n"
             f"已从 Runbook 知识库召回的参考 SOP：\n{runbook_context}\n\n"
             f"请调用只读工具核实真实情况，然后输出最终 JSON 根因分析。"
         )
@@ -158,7 +167,6 @@ class RCAAgent:
         step_idx = 0
         final_text = ""
 
-        # Bounded ReAct loop (max 4 rounds of tool calls)
         for _ in range(4):
             resp = await client.chat.completions.create(
                 model=self.settings.llm_model,
@@ -219,7 +227,6 @@ class RCAAgent:
                 )
 
         if not final_text:
-            # One final synthesis turn without tools
             messages.append(
                 {
                     "role": "user",
@@ -237,8 +244,8 @@ class RCAAgent:
         risk_raw = str(parsed.get("risk_level", "L1")).upper()
         risk_enum = RiskLevel(risk_raw) if risk_raw in ("L1", "L2", "L3") else RiskLevel.L1
         action_params = parsed.get("action_params") or {}
-        if "target" not in action_params:
-            action_params["target"] = "demo-app"
+        if not action_params.get("target"):
+            action_params["target"] = incident.get("service", "demo-app")
 
         rca = RCAResult(
             root_cause=str(parsed.get("root_cause", "未识别根因")),
@@ -264,7 +271,6 @@ class RCAAgent:
         alertname = incident.get("alertname", "")
         service = incident.get("service", "demo-app")
         trace: list[DiagnosticStep] = []
-        observations: dict[str, Any] = {}
 
         async def run_probe(tool: str, args: dict[str, Any]) -> dict[str, Any]:
             data, summary, elapsed_ms = await self.toolkit.execute(tool, args)
@@ -278,10 +284,8 @@ class RCAAgent:
                     raw_preview=json.dumps(data, ensure_ascii=False)[:480],
                 )
             )
-            observations[tool] = data
             return data
 
-        # Always gather real baseline telemetry: health + metrics + logs
         health = await run_probe("check_service_health", {"service": service})
         metrics_res = await run_probe(
             "query_prometheus_metrics", {"service": service, "metric_query": ""}
@@ -290,11 +294,95 @@ class RCAAgent:
             "fetch_service_logs", {"service": service, "lines": 25, "keyword": ""}
         )
 
+        # Branch 1: Real CMDB Docker services (e.g. MiniShop)
+        if self.settings.aegis_runtime_mode == "docker" and self.registry.get_service(service):
+            cstate = health.get("container_state") or {}
+            log_lines = logs_res.get("lines", [])
+            last_log = log_lines[-1] if log_lines else "无最新日志"
+
+            if "Disk" in alertname or "Log" in alertname:
+                disk = await run_probe("inspect_disk_and_logs", {"service": service})
+                return (
+                    RCAResult(
+                        root_cause=f"受控日志目录堆积过期日志文件达 {disk.get('total_log_mb')} MB，超过 30MB 安全阈值",
+                        evidence=[
+                            f"目录扫描：{disk.get('safe_log_dir')} 共 {disk.get('file_count')} 个日志文件，总计 {disk.get('total_log_mb')} MB",
+                            f"宿主机剩余磁盘：{disk.get('disk_free_gb')} GB",
+                        ],
+                        impact="若持续增长可能引发宿主机磁盘打满影响业务写入。",
+                        confidence=0.95,
+                        recommended_action="clean_expired_logs",
+                        action_params={"target": service},
+                        risk_level=RiskLevel.L2,
+                        reasoning_summary="命中 SOP [rb-disk-log-bloat]，执行白名单安全清理释放磁盘空间。",
+                        engine=engine_label,
+                    ),
+                    trace,
+                )
+
+            if self.registry.is_stateful_db(service) or alertname == "MiniShopMySQLDown":
+                return (
+                    RCAResult(
+                        root_cause=f"有状态数据库 {service} 不可达（容器状态={cstate.get('status')}，探针={health.get('probe_detail')}）",
+                        evidence=[
+                            f"容器状态：{cstate.get('name')} status={cstate.get('status')} exit_code={cstate.get('exit_code')}",
+                            f"端口探测：{health.get('probe_detail')}",
+                            f"最新日志：{last_log[:180]}",
+                        ],
+                        impact="商城全部依赖数据库的下单、查询与鉴权接口将报错，属于 P0 核心数据层故障。",
+                        confidence=0.96,
+                        recommended_action="restart_database",
+                        action_params={"target": service},
+                        risk_level=RiskLevel.L3,
+                        reasoning_summary="CMDB 标记为 stateful_db，严禁自动静默重启，交由 PolicyGuard 拦截进入 L3 人工审批。",
+                        engine=engine_label,
+                    ),
+                    trace,
+                )
+
+            if not health.get("healthy") or alertname in ("MiniShopBackendDown", "MiniShopWebDown"):
+                return (
+                    RCAResult(
+                        root_cause=f"业务服务 {service} 探测失败（容器状态={cstate.get('status')}，{health.get('probe_detail')}）",
+                        evidence=[
+                            f"容器状态：{cstate.get('name')} status={cstate.get('status')} exit_code={cstate.get('exit_code')} oom={cstate.get('oom_killed')}",
+                            f"业务拨测：{health.get('probe_detail')}",
+                            f"最新日志：{last_log[:180]}",
+                        ],
+                        impact=f"MiniShop {service} 服务不可用，直接影响线上用户访问。",
+                        confidence=0.94,
+                        recommended_action="restart_service",
+                        action_params={"target": service},
+                        risk_level=RiskLevel.L2,
+                        reasoning_summary=f"确认 {service} 为无状态服务且异常中断，执行 L2 受控拉起/重启并自动校验业务恢复。",
+                        engine=engine_label,
+                    ),
+                    trace,
+                )
+
+            return (
+                RCAResult(
+                    root_cause=f"告警风暴或瞬时抖动（{alertname}），实时拨测确认 {service} 当前运行健康",
+                    evidence=[
+                        f"实时拨测：{health.get('probe_detail')}，耗时 {health.get('latency_ms')}ms",
+                        f"告警收敛：累计合并 {incident.get('alert_count', 1)} 条，抑制 {incident.get('suppressed_count', 0)} 条",
+                    ],
+                    impact="当前无业务受损，归档观察。",
+                    confidence=0.9,
+                    recommended_action="observe_only",
+                    action_params={"target": service},
+                    risk_level=RiskLevel.L1,
+                    reasoning_summary="实时探活正常，采用 L1 只读观察避免过度响应。",
+                    engine=engine_label,
+                ),
+                trace,
+            )
+
+        # Branch 2: Local target_app simulation mode (for Windows dev & pytest)
         metrics = metrics_res.get("metrics", {})
         log_lines: list[str] = logs_res.get("lines", [])
         active_faults: list[str] = health.get("active_faults", [])
 
-        # Conditional targeted probes just like a human SRE
         need_disk = (
             "disk" in alertname.lower()
             or "log" in alertname.lower()
@@ -315,8 +403,6 @@ class RCAAgent:
         if need_deploy:
             deploy_info = await run_probe("get_recent_deployments", {"service": service})
 
-        # Synthesize grounded RCA from real observed signals
-        # Case 1: Faulty Release -> L3 Human Approval Rollback
         if (
             "bad_release" in active_faults
             or metrics.get("demo_app_release_error_rate", 0) > 0.15
@@ -343,15 +429,13 @@ class RCAAgent:
                     risk_level=RiskLevel.L3,
                     reasoning_summary=(
                         "通过对比指标异常时间点与发布变更记录，确认错误由新版本 v2.0.0-buggy 引起；"
-                        "匹配 SOP [rb-bad-release-rollback]，建议回滚至稳定版本 v1.4.2-stable，"
-                        "因版本回滚属高危生产变更，交由安全护栏拦截并走 L3 人工审批。"
+                        "匹配 SOP [rb-bad-release-rollback]，交由安全护栏拦截并走 L3 人工审批。"
                     ),
                     engine=engine_label,
                 ),
                 trace,
             )
 
-        # Case 2: Service Crash / OOM -> L2 Auto-Restart
         if (
             "service_crash" in active_faults
             or metrics.get("demo_app_up", 1.0) == 0.0
@@ -385,7 +469,6 @@ class RCAAgent:
                 trace,
             )
 
-        # Case 3: Disk / Log Volume Bloat -> L2 Clean Expired Logs
         if (
             "disk_log_bloat" in active_faults
             or disk_info.get("total_log_mb", 0) > 20
@@ -406,21 +489,20 @@ class RCAAgent:
                         f"Top 大文件：{top_names or 'expired_debug_trace_*.log'}",
                         f"实时指标：demo_app_log_disk_usage_mb = {metrics.get('demo_app_log_disk_usage_mb', total_mb)} MB (>30MB 阈值)",
                     ],
-                    impact="若不及时清理将导致磁盘 inode/空间耗尽，进而引发业务写失败或容器驱逐。",
+                    impact="若不及时清理将导致磁盘空间耗尽，进而引发业务写失败。",
                     confidence=0.94,
                     recommended_action="clean_expired_logs",
                     action_params={"target": "demo-app"},
                     risk_level=RiskLevel.L2,
                     reasoning_summary=(
                         "扫描受控白名单日志目录定位到超大过期调试日志，匹配 SOP [rb-disk-log-bloat]；"
-                        "执行 L2 安全清理动作（带路径穿越防线）释放磁盘空间并二次复核水位。"
+                        "执行 L2 安全清理动作释放磁盘空间并二次复核水位。"
                     ),
                     engine=engine_label,
                 ),
                 trace,
             )
 
-        # Case 4: Nginx 502 / Upstream Latency -> L2 Cross-component RCA
         if (
             "upstream_latency" in active_faults
             or metrics.get("demo_app_upstream_5xx_rate", 0) > 0.15
@@ -452,14 +534,13 @@ class RCAAgent:
                     risk_level=RiskLevel.L2,
                     reasoning_summary=(
                         "联合分析 Nginx 网关日志与后端 demo-app 运行日志，排除了 Nginx 自身故障，"
-                        "精准定位为上游连接池锁阻塞；匹配 SOP [rb-upstream-502]，执行 L2 动作释放阻塞连接池并验证延迟恢复。"
+                        "精准定位为上游连接池锁阻塞；执行 L2 动作释放阻塞连接池并验证延迟恢复。"
                     ),
                     engine=engine_label,
                 ),
                 trace,
             )
 
-        # Case 5: Alert Storm / Healthy Service -> L1 Observe Only
         rb_title = matched_runbooks[0]["title"] if matched_runbooks else "通用只读观察"
         return (
             RCAResult(
@@ -472,12 +553,9 @@ class RCAAgent:
                 impact="当前无实质性业务不可用，核心风险为告警噪音干扰值班效率。",
                 confidence=0.89,
                 recommended_action="observe_only",
-                action_params={"target": "demo-app"},
+                action_params={"target": service},
                 risk_level=RiskLevel.L1,
-                reasoning_summary=(
-                    f"已完成实时指标与健康核验，服务状态正常；参考 [{rb_title}] 采取 L1 只读观察策略，"
-                    "避免在无实质故障时触发不必要的重启或变更。"
-                ),
+                reasoning_summary=f"已完成实时指标与健康核验，服务状态正常；参考 [{rb_title}] 采取 L1 只读观察策略。",
                 engine=engine_label,
             ),
             trace,

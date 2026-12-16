@@ -37,9 +37,13 @@ class Settings(BaseSettings):
     prometheus_url: str = "http://127.0.0.1:9090"
     target_app_url: str = "http://127.0.0.1:8001"
     target_nginx_url: str = "http://127.0.0.1:8080"
+    services_config: str = "./infra/services.yaml"
 
     # Security guardrails
-    allowed_targets: str = "demo-app,aegis-demo-app,demo-nginx,aegis-demo-nginx"
+    allowed_targets: str = (
+        "minishop-web,minishop-backend,minishop-mysql,"
+        "demo-app,aegis-demo-app,demo-nginx,aegis-demo-nginx"
+    )
     safe_log_dir: str = "./data/sim_logs"
     auto_remediate_l2: bool = True
     remediation_cooldown_seconds: int = 30
@@ -82,6 +86,13 @@ class Settings(BaseSettings):
     @property
     def knowledge_dir(self) -> Path:
         return (PROJECT_ROOT / "knowledge").resolve()
+
+    @property
+    def services_config_path(self) -> Path:
+        p = Path(self.services_config)
+        if not p.is_absolute():
+            p = (PROJECT_ROOT / p).resolve()
+        return p
 
 
 @lru_cache(maxsize=1)

@@ -12,18 +12,71 @@ rule_files:
   - /etc/prometheus/alert_rules.yml
 
 scrape_configs:
-  - job_name: "demo-app"
-    metrics_path: /metrics
-    static_configs:
-      - targets: ["demo-app:8001"]
-        labels:
-          service: "demo-app"
-          env: "prod-sim"
-
+  # 1. AegisOps 平台自身指标（含降噪率、MTTR、受控日志目录磁盘水位）
   - job_name: "aegisops"
     metrics_path: /metrics
     static_configs:
       - targets: ["aegisops:8000"]
         labels:
           service: "aegisops"
-          env: "prod-sim"
+          env: "prod"
+
+  # 2. MiniShop 前端商城首页黑盒探测（HTTP 200）
+  - job_name: "blackbox-minishop-web"
+    metrics_path: /probe
+    params:
+      module: [http_2xx]
+    static_configs:
+      - targets:
+          - http://minishop-web:80/
+        labels:
+          service: "minishop-web"
+          project: "minishop"
+          role: "gateway"
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # 3. MiniShop Spring Boot 核心业务 API 拨测（HTTP 200 + 响应体校验 "code":200）
+  - job_name: "blackbox-minishop-backend"
+    metrics_path: /probe
+    params:
+      module: [http_minishop_api]
+    static_configs:
+      - targets:
+          - http://minishop-backend:8080/api/categories/tree
+        labels:
+          service: "minishop-backend"
+          project: "minishop"
+          role: "stateless_app"
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115
+
+  # 4. MiniShop MySQL 8.0 数据库端口存活探测（TCP 3306）
+  - job_name: "blackbox-minishop-mysql"
+    metrics_path: /probe
+    params:
+      module: [tcp_connect]
+    static_configs:
+      - targets:
+          - minishop-mysql:3306
+        labels:
+          service: "minishop-mysql"
+          project: "minishop"
+          role: "stateful_db"
+    relabel_configs:
+      - source_labels: [__address__]
+        target_label: __param_target
+      - source_labels: [__param_target]
+        target_label: instance
+      - target_label: __address__
+        replacement: blackbox:9115

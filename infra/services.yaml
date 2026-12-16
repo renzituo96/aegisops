@@ -1,0 +1,66 @@
+# ==============================================================================
+# AegisOps 轻量级 CMDB 业务接入清单 (Configuration-Driven Service Registry)
+# 新增公司业务系统只需在此登记服务信息与健康探针，无需修改 AegisOps 平台源码
+# ==============================================================================
+
+project:
+  name: MiniShop
+  display_name: "MiniShop 真实电商系统"
+  entry_port: 80
+  entry_label: "打开 MiniShop 商城"
+
+services:
+  - name: minishop-web
+    display_name: "minishop-web"
+    subtitle: "Vue3 + Nginx 商城前端"
+    container: minishop-web
+    role: gateway
+    port: 80
+    probe_type: http
+    health_url: http://minishop-web:80/
+    expect_keyword: "<html"
+    mem_limit_mb: 64
+    upstream: minishop-backend
+    allowed_actions:
+      - restart_service
+      - observe_only
+
+  - name: minishop-backend
+    display_name: "minishop-backend"
+    subtitle: "Spring Boot 3 + Java 21"
+    container: minishop-backend
+    role: stateless_app
+    port: 8080
+    probe_type: http
+    health_url: http://minishop-backend:8080/api/categories/tree
+    expect_keyword: '"code":200'
+    mem_limit_mb: 420
+    upstream: minishop-mysql
+    allowed_actions:
+      - restart_service
+      - clean_expired_logs
+      - observe_only
+
+  - name: minishop-mysql
+    display_name: "minishop-mysql"
+    subtitle: "MySQL 8.0 (shop 库)"
+    container: minishop-mysql
+    role: stateful_db
+    port: 3306
+    probe_type: tcp
+    host: minishop-mysql
+    mem_limit_mb: 420
+    upstream: ""
+    allowed_actions:
+      - restart_database
+      - observe_only
+
+platform_containers:
+  - name: aegis-ops
+    mem_limit_mb: 384
+  - name: aegis-prometheus
+    mem_limit_mb: 256
+  - name: aegis-alertmanager
+    mem_limit_mb: 64
+  - name: aegis-blackbox
+    mem_limit_mb: 48

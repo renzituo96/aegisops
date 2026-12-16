@@ -1,4 +1,4 @@
-"""Live telemetry ring-buffer and container/host resource collector for the NOC Big Screen."""
+"""Live telemetry ring-buffer and CMDB container/service health collector for the NOC Big Screen."""
 
 from __future__ import annotations
 
@@ -13,23 +13,22 @@ from typing import Any
 import httpx
 
 from app.config import Settings, get_settings
-
-MONITORED_CONTAINERS = (
-    ("aegis-ops", 384.0),
-    ("aegis-demo-app", 192.0),
-    ("aegis-prometheus", 256.0),
-    ("aegis-alertmanager", 64.0),
-    ("aegis-demo-nginx", 64.0),
-)
+from app.core.service_registry import ServiceRegistry, get_service_registry
 
 
 class TelemetryCollector:
-    """Samples target_app metrics and container/host telemetry into a fast in-memory ring buffer."""
+    """Samples onboarded CMDB services (or local target_app) & Docker stats into a fast ring buffer."""
 
-    def __init__(self, settings: Settings | None = None) -> None:
+    def __init__(
+        self,
+        settings: Settings | None = None,
+        registry: ServiceRegistry | None = None,
+    ) -> None:
         self.settings = settings or get_settings()
+        self.registry = registry or get_service_registry()
         self._series: deque[dict[str, Any]] = deque(maxlen=24)
         self._containers: list[dict[str, Any]] = []
+        self._services_health: dict[str, dict[str, Any]] = {}
         self._host_mem: dict[str, Any] = {
             "total_mb": 0.0,
             "available_mb": 0.0,
@@ -45,66 +44,95 @@ class TelemetryCollector:
         return len(self._series) > 0 and len(self._containers) > 0
 
     async def sample_once(self, *, include_containers: bool = True) -> dict[str, Any]:
-        """Collect one live telemetry point from target_app + Prometheus + Docker/host."""
+        """Collect one live telemetry point from CMDB services (docker) or target_app (local)."""
         now_label = datetime.now(timezone.utc).strftime("%H:%M:%S")
-        target = await self._fetch_target_status()
-        self._last_target_status = target
+        disk_mb = self._measure_safe_log_disk_mb()
 
-        latency_ms = round(float(target.get("request_latency_seconds", 0.045)) * 1000.0, 1)
-        error_pct = round(float(target.get("error_rate_ratio", 0.0)) * 100.0, 1)
-        mem_mb = round(float(target.get("memory_usage_mb", 68.4)), 1)
-        disk_mb = round(float(target.get("log_disk_usage_mb", 0.0)), 1)
+        if self.settings.aegis_runtime_mode == "docker" and self.registry.services:
+            svc_map = await self._probe_all_cmdb_services()
+            self._services_health = svc_map
+            primary = self.registry.primary_api_service()
+            p_name = primary["name"] if primary else ""
+            p_stat = svc_map.get(p_name, {})
 
-        point = {
-            "ts": now_label,
-            "latency_ms": latency_ms,
-            "error_pct": error_pct,
-            "memory_mb": mem_mb,
-            "disk_mb": disk_mb,
-            "healthy": bool(target.get("healthy", True)),
-        }
+            any_down = any(not v.get("healthy", False) for v in svc_map.values())
+            down_names = [k for k, v in svc_map.items() if not v.get("healthy", False)]
+            latency_ms = round(float(p_stat.get("latency_ms", 0.0)), 1)
+            error_pct = 100.0 if not p_stat.get("healthy", True) else (50.0 if any_down else 0.0)
+
+            self._last_target_status = {
+                "reachable": not any_down,
+                "healthy": not any_down,
+                "version": self.registry.project.get("name", "MiniShop"),
+                "request_latency_seconds": round(latency_ms / 1000.0, 3),
+                "error_rate_ratio": round(error_pct / 100.0, 2),
+                "log_disk_usage_mb": disk_mb,
+                "active_faults": down_names + (["disk_log_bloat"] if disk_mb > 30 else []),
+            }
+            point = {
+                "ts": now_label,
+                "latency_ms": latency_ms,
+                "error_pct": error_pct,
+                "disk_mb": disk_mb,
+                "healthy": not any_down,
+            }
+        else:
+            target = await self._fetch_local_target_status()
+            self._last_target_status = target
+            latency_ms = round(float(target.get("request_latency_seconds", 0.045)) * 1000.0, 1)
+            error_pct = round(float(target.get("error_rate_ratio", 0.0)) * 100.0, 1)
+            point = {
+                "ts": now_label,
+                "latency_ms": latency_ms,
+                "error_pct": error_pct,
+                "disk_mb": round(float(target.get("log_disk_usage_mb", disk_mb)), 1),
+                "healthy": bool(target.get("healthy", True)),
+            }
+
         self._series.append(point)
 
-        # Refresh slower container/host/Prometheus stats at most every 8s
         now = time.monotonic()
         if include_containers and (now - self._last_container_ts >= 8.0 or not self._containers):
             self._last_container_ts = now
             self._host_mem = self._read_host_memory()
+            monitored = self.registry.all_monitored_containers()
             if self.settings.aegis_runtime_mode == "docker":
-                self._containers = await asyncio.to_thread(self._collect_docker_stats)
+                self._containers = await asyncio.to_thread(self._collect_docker_stats, monitored)
                 self._prom_targets_up, self._prom_targets_total = await self._fetch_prom_targets()
             else:
-                self._containers = self._collect_local_mock_containers(mem_mb)
-                self._prom_targets_up, self._prom_targets_total = (2, 2)
+                self._containers = self._collect_local_mock_containers(monitored)
+                self._prom_targets_up, self._prom_targets_total = (4, 4)
 
         return self.snapshot()
 
     def snapshot(self) -> dict[str, Any]:
-        """Return latest ring buffer and container stats for the UI."""
         series = list(self._series)
-        # Seed initial points if freshly booted so the curve looks clean immediately
         if len(series) < 8:
-            base = series[-1] if series else {
-                "ts": "--:--:--",
-                "latency_ms": 45.0,
-                "error_pct": 0.0,
-                "memory_mb": 68.4,
-                "disk_mb": 0.0,
-                "healthy": True,
-            }
-            padded = [dict(base) for _ in range(8 - len(series))] + series
-            series = padded
+            base = (
+                series[-1]
+                if series
+                else {
+                    "ts": "--:--:--",
+                    "latency_ms": 25.0,
+                    "error_pct": 0.0,
+                    "disk_mb": 0.0,
+                    "healthy": True,
+                }
+            )
+            series = [dict(base) for _ in range(8 - len(series))] + series
 
         total_container_mb = round(sum(c.get("mem_used_mb", 0.0) for c in self._containers), 1)
         up_count = sum(1 for c in self._containers if c.get("status") == "running")
 
         return {
             "runtime_mode": self.settings.aegis_runtime_mode,
+            "project": self.registry.project,
             "series": series,
             "target": self._last_target_status,
+            "services_health": self._services_health,
             "containers": self._containers,
             "containers_up": up_count,
-            "containers_total": len(self._containers) or len(MONITORED_CONTAINERS),
+            "containers_total": len(self._containers),
             "containers_mem_total_mb": total_container_mb,
             "host_memory": self._host_mem,
             "prometheus": {
@@ -113,7 +141,50 @@ class TelemetryCollector:
             },
         }
 
-    async def _fetch_target_status(self) -> dict[str, Any]:
+    def _measure_safe_log_disk_mb(self) -> float:
+        p = self.settings.safe_log_path
+        if not p.exists():
+            return 0.0
+        total = sum(f.stat().st_size for f in p.glob("*.log") if f.is_file())
+        return round(total / (1024 * 1024), 2)
+
+    async def _probe_all_cmdb_services(self) -> dict[str, dict[str, Any]]:
+        async def probe_one(svc: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+            name = str(svc["name"])
+            probe_type = str(svc.get("probe_type", "http"))
+            t0 = time.perf_counter()
+            if probe_type == "tcp":
+                host = str(svc.get("host") or svc.get("container") or name)
+                port = int(svc.get("port") or 3306)
+                try:
+                    _, writer = await asyncio.wait_for(asyncio.open_connection(host, port), timeout=2.0)
+                    writer.close()
+                    await writer.wait_closed()
+                    ok = True
+                    detail = f"TCP :{port} OPEN"
+                except Exception:
+                    ok = False
+                    detail = f"TCP :{port} DOWN"
+                lat = round((time.perf_counter() - t0) * 1000.0, 1)
+                return name, {"healthy": ok, "latency_ms": lat, "detail": detail, "role": svc.get("role")}
+
+            url = str(svc.get("health_url") or "")
+            kw = str(svc.get("expect_keyword") or "")
+            try:
+                async with httpx.AsyncClient(timeout=2.5, follow_redirects=True) as client:
+                    resp = await client.get(url)
+                    ok = resp.status_code == 200 and ((not kw) or (kw in resp.text))
+                    detail = f"HTTP {resp.status_code}" + ("" if ok else " ERR")
+            except Exception:
+                ok = False
+                detail = "DOWN"
+            lat = round((time.perf_counter() - t0) * 1000.0, 1)
+            return name, {"healthy": ok, "latency_ms": lat, "detail": detail, "role": svc.get("role")}
+
+        pairs = await asyncio.gather(*(probe_one(s) for s in self.registry.services))
+        return dict(pairs)
+
+    async def _fetch_local_target_status(self) -> dict[str, Any]:
         base = self.settings.target_app_url.rstrip("/")
         try:
             async with httpx.AsyncClient(timeout=2.5) as client:
@@ -138,7 +209,7 @@ class TelemetryCollector:
         return 0, 0
 
     @staticmethod
-    def _collect_docker_stats() -> list[dict[str, Any]]:
+    def _collect_docker_stats(monitored: list[tuple[str, float]]) -> list[dict[str, Any]]:
         try:
             import docker
 
@@ -189,30 +260,49 @@ class TelemetryCollector:
                 except Exception:
                     return {
                         "name": name,
-                        "status": "unknown",
+                        "status": "stopped",
                         "mem_used_mb": 0.0,
                         "mem_limit_mb": default_limit,
                         "cpu_pct": 0.0,
                     }
 
-            with ThreadPoolExecutor(max_workers=len(MONITORED_CONTAINERS)) as pool:
-                return list(pool.map(_fetch_one, MONITORED_CONTAINERS))
+            with ThreadPoolExecutor(max_workers=max(1, len(monitored))) as pool:
+                return list(pool.map(_fetch_one, monitored))
         except Exception:
-            return TelemetryCollector._collect_local_mock_containers(68.4)
+            return TelemetryCollector._collect_local_mock_containers(monitored)
 
     @staticmethod
-    def _collect_local_mock_containers(app_mem_mb: float) -> list[dict[str, Any]]:
+    def _collect_local_mock_containers(monitored: list[tuple[str, float]]) -> list[dict[str, Any]]:
+        if not monitored:
+            monitored = [
+                ("minishop-web", 64.0),
+                ("minishop-backend", 420.0),
+                ("minishop-mysql", 420.0),
+                ("aegis-ops", 384.0),
+                ("aegis-prometheus", 256.0),
+            ]
+        sample_used = {
+            "minishop-web": 12.4,
+            "minishop-backend": 248.0,
+            "minishop-mysql": 215.0,
+            "aegis-ops": 62.0,
+            "aegis-prometheus": 28.0,
+            "aegis-alertmanager": 17.5,
+            "aegis-blackbox": 11.2,
+        }
         return [
-            {"name": "aegis-ops", "status": "running", "mem_used_mb": 78.5, "mem_limit_mb": 384.0, "cpu_pct": 0.6},
-            {"name": "aegis-demo-app", "status": "running", "mem_used_mb": min(app_mem_mb, 190.0), "mem_limit_mb": 192.0, "cpu_pct": 0.3},
-            {"name": "aegis-prometheus", "status": "running", "mem_used_mb": 25.0, "mem_limit_mb": 256.0, "cpu_pct": 0.2},
-            {"name": "aegis-alertmanager", "status": "running", "mem_used_mb": 17.2, "mem_limit_mb": 64.0, "cpu_pct": 0.1},
-            {"name": "aegis-demo-nginx", "status": "running", "mem_used_mb": 8.9, "mem_limit_mb": 64.0, "cpu_pct": 0.0},
+            {
+                "name": name,
+                "status": "running",
+                "mem_used_mb": sample_used.get(name, 32.0),
+                "mem_limit_mb": limit,
+                "cpu_pct": 0.2,
+            }
+            for name, limit in monitored
         ]
 
     @staticmethod
     def _read_host_memory() -> dict[str, Any]:
-        # Linux /proc/meminfo works directly inside Docker containers too!
         if os.path.exists("/proc/meminfo"):
             try:
                 vals: dict[str, float] = {}

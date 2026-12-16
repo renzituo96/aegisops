@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>AegisOps · 智能运维态势感知大屏</title>
-  <link rel="stylesheet" href="/static/styles.css?v=2.1" />
+  <link rel="stylesheet" href="/static/styles.css?v=3.0" />
 </head>
 <body>
   <div id="noc-screen" class="noc-screen">
@@ -38,9 +38,10 @@
 
       <div class="header-right">
         <span id="live-clock" class="mono tabular clock hide-md">--:--:--</span>
-        <button id="btn-open-kb" class="noc-btn">知识库 (<span id="kb-count-badge">5</span>)</button>
+        <a id="btn-open-shop" href="#" target="_blank" rel="noopener" class="noc-btn noc-btn-shop">打开商城</a>
+        <button id="btn-open-kb" class="noc-btn">知识库 (<span id="kb-count-badge">8</span>)</button>
         <button id="btn-open-audit" class="noc-btn">全量审计</button>
-        <button id="btn-clear-demo" class="noc-btn noc-btn-subtle" title="重置靶场并清空历史事件">清空记录</button>
+        <button id="btn-clear-demo" class="noc-btn noc-btn-subtle" title="恢复全部容器并清空历史事件">清空记录</button>
       </div>
     </header>
 
@@ -176,8 +177,8 @@
             </div>
 
             <div class="guard-grid mono">
-              <div class="guard-chip"><span>白名单</span><strong class="text-cyan" id="guard-actions">6 动作</strong></div>
-              <div class="guard-chip"><span>L3 提级</span><strong class="text-green">强制</strong></div>
+              <div class="guard-chip"><span>白名单</span><strong class="text-cyan" id="guard-actions">7 动作</strong></div>
+              <div class="guard-chip"><span>有状态库</span><strong class="text-amber">强制 L3</strong></div>
               <div class="guard-chip"><span>冷却窗</span><strong id="guard-cooldown">30s</strong></div>
               <div class="guard-chip"><span>熔断器</span><strong id="guard-cb">3次/15m</strong></div>
             </div>
@@ -190,11 +191,11 @@
         <!-- C1: SYMMETRICAL 2x3 6-NODE CLOSED-LOOP TOPOLOGY -->
         <div class="hud-panel">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>全链路可观测与 AI 自愈闭环拓扑</div>
+            <div class="panel-hd-title"><span class="hd-bar"></span><span id="topo-panel-title">MiniShop 生产架构与 AI 自愈闭环拓扑</span></div>
             <span id="topo-state-label" class="hd-meta mono text-green">● 全链路健康运行</span>
           </div>
           <div class="panel-body topo-wrap">
-            <svg viewBox="0 0 720 198" class="topo-svg" aria-label="系统实时拓扑">
+            <svg viewBox="0 0 720 198" class="topo-svg" aria-label="MiniShop与AegisOps实时闭环拓扑">
               <defs>
                 <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
                   <feGaussianBlur stdDeviation="2.2" result="blur" />
@@ -202,57 +203,59 @@
                 </filter>
               </defs>
 
-              <!-- Symmetrical Flow Paths (3x 180px nodes with 74px horizontal gaps!) -->
+              <!-- Symmetrical Flow Paths (3x 180px nodes with 74px horizontal gaps) -->
               <line id="link-12" x1="196" y1="46" x2="270" y2="46" stroke="#10b981" stroke-width="2" class="flow-line" />
-              <line id="link-23" x1="450" y1="46" x2="524" y2="46" stroke="#38bdf8" stroke-width="2" class="flow-line" />
-              <line id="link-36" x1="614" y1="79" x2="614" y2="119" stroke="#10b981" stroke-width="2" class="flow-line" />
+              <line id="link-23" x1="450" y1="46" x2="524" y2="46" stroke="#10b981" stroke-width="2" class="flow-line" />
+              <line id="link-36" x1="614" y1="79" x2="614" y2="119" stroke="#38bdf8" stroke-width="2" class="flow-line" />
               <line id="link-65" x1="524" y1="152" x2="450" y2="152" stroke="#10b981" stroke-width="2" class="flow-line" />
               <line id="link-54" x1="270" y1="152" x2="196" y2="152" stroke="#10b981" stroke-width="2" class="flow-line" />
               <path id="link-42" d="M 106 119 L 106 99 L 360 99 L 360 79" fill="none" stroke="#10b981" stroke-width="2" class="flow-line" />
 
-              <!-- Edge Labels with generous breathing room -->
-              <text x="233" y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">:8080</text>
-              <text x="487" y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">/metrics</text>
-              <text x="652" y="103" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">Webhook</text>
+              <!-- Edge Labels -->
+              <text x="233" y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">/api/</text>
+              <text x="487" y="38" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">JDBC</text>
+              <text x="656" y="103" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">Blackbox</text>
               <text x="487" y="144" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">RCA</text>
               <text id="label-guard-edge" x="233" y="144" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">策略就绪</text>
-              <text id="label-heal-edge" x="233" y="93" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">自动自愈与验证闭环</text>
+              <text id="label-heal-edge" x="233" y="93" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">Docker 受控自愈与业务验活</text>
 
-              <!-- TOP ROW: 3 EQUAL 180x66 NODES -->
+              <!-- TOP ROW: 3 REAL MINISHOP PRODUCTION TIERS -->
               <g transform="translate(16,13)">
-                <rect id="node-nginx-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.4" />
-                <circle id="node-nginx-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">demo-nginx</text>
-                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:8080</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">反向代理业务网关</text>
-                <text id="node-nginx-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">代理正常 · 200 OK</text>
+                <rect id="node-web-pulse" width="180" height="66" rx="6" fill="none" stroke="#10b981" stroke-width="1.4" opacity="0" />
+                <rect id="node-web-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.5" />
+                <circle id="node-web-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">minishop-web</text>
+                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:80</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">Vue3 + Nginx 商城前端</text>
+                <text id="node-web-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">HTTP 200 · 就绪</text>
               </g>
 
               <g transform="translate(270,13)">
                 <rect id="node-app-pulse" width="180" height="66" rx="6" fill="none" stroke="#10b981" stroke-width="1.5" class="pulse-ring" />
                 <rect id="node-app-box" width="180" height="66" rx="6" fill="#13192c" stroke="#10b981" stroke-width="1.8" filter="url(#glow)" />
                 <circle id="node-app-dot" cx="14" cy="18" r="4" fill="#10b981" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">demo-app</text>
-                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:8001</text>
-                <text id="node-app-ver" x="14" y="40" fill="#6ee7b7" font-size="11.5" font-family="monospace">ver: v1.4.2-stable</text>
-                <text id="node-app-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">200 OK · 45ms</text>
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">minishop-backend</text>
+                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="10.5" font-family="monospace">:8080</text>
+                <text id="node-app-ver" x="14" y="40" fill="#94a3b8" font-size="11.5">Spring Boot 3 + Java 21</text>
+                <text id="node-app-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">code=200 · 正常</text>
               </g>
 
               <g transform="translate(524,13)">
-                <rect width="180" height="66" rx="6" fill="#0b1529" stroke="#38bdf8" stroke-width="1.4" />
-                <circle cx="14" cy="18" r="3.5" fill="#38bdf8" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">Prometheus</text>
-                <text x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:9090</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">指标抓取与规则引擎</text>
-                <text id="node-prom-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">2/2 UP · 4 Rules</text>
+                <rect id="node-db-pulse" width="180" height="66" rx="6" fill="none" stroke="#f59e0b" stroke-width="1.5" opacity="0" />
+                <rect id="node-db-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.5" />
+                <circle id="node-db-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">minishop-mysql</text>
+                <text x="167" y="21" text-anchor="end" fill="#f59e0b" font-size="10.5" font-family="monospace">L3 DB</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">MySQL 8.0 (shop 库)</text>
+                <text id="node-db-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">TCP :3306 OPEN</text>
               </g>
 
-              <!-- BOTTOM ROW: 3 EQUAL 180x66 NODES -->
+              <!-- BOTTOM ROW: AEGISOPS CONTROL PLANE -->
               <g transform="translate(16,119)">
                 <rect id="node-rem-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.4" />
                 <circle id="node-rem-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
                 <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">自愈执行与验证</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">快照 → 执行 → 探活回滚</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">Docker 启停 → 业务校验</text>
                 <text id="node-rem-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">就绪待命</text>
               </g>
 
@@ -260,16 +263,16 @@
                 <rect id="node-guard-box" width="180" height="66" rx="6" fill="#0e1a33" stroke="#38bdf8" stroke-width="1.6" />
                 <circle id="node-guard-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
                 <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">PolicyGuard 护栏</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">白名单 · 防抖 · 熔断</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">CMDB 白名单 · DB 强L3</text>
                 <text id="node-guard-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">确定性安全拦截开启</text>
               </g>
 
               <g transform="translate(524,119)">
                 <rect width="180" height="66" rx="6" fill="#0e1a33" stroke="#38bdf8" stroke-width="1.6" filter="url(#glow)" />
                 <circle cx="14" cy="18" r="3.5" fill="#38bdf8" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">Alert + AI 中枢</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">指纹收敛 · RAG · ReAct</text>
-                <text id="node-ai-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">5 只读探针就绪</text>
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">Prom + AI 中枢</text>
+                <text id="node-prom-stat" x="14" y="40" fill="#94a3b8" font-size="11.5">4/4 探针 UP · 5 Rules</text>
+                <text id="node-ai-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">Qwen4 · 5 只读工具</text>
               </g>
             </svg>
           </div>
@@ -313,9 +316,14 @@
             </label>
           </div>
           <div class="panel-body chaos-matrix">
-            <button class="chaos-cell" data-scenario="service_crash">
-              <div class="chaos-top"><span>OOM 503 崩溃</span><em class="text-green">L2</em></div>
-              <small>容器重启+探活</small>
+            <button class="chaos-cell" data-scenario="minishop_backend_down">
+              <div class="chaos-top"><span>商城后端宕机</span><em class="text-green">L2</em></div>
+              <small>SpringBoot 拉起</small>
+            </button>
+
+            <button class="chaos-cell" data-scenario="minishop_web_down">
+              <div class="chaos-top"><span>商城前端宕机</span><em class="text-green">L2</em></div>
+              <small>Vue+Nginx 恢复</small>
             </button>
 
             <button class="chaos-cell" data-scenario="disk_log_bloat">
@@ -323,14 +331,9 @@
               <small>白名单清理48M</small>
             </button>
 
-            <button class="chaos-cell" data-scenario="upstream_latency">
-              <div class="chaos-top"><span>Nginx 502 超时</span><em class="text-green">L2</em></div>
-              <small>跨组件连接池</small>
-            </button>
-
-            <button class="chaos-cell l3-cell" data-scenario="bad_release">
-              <div class="chaos-top"><span class="text-amber">坏版本 v2.0.0</span><em class="text-amber">L3</em></div>
-              <small>护栏拦截审批</small>
+            <button class="chaos-cell l3-cell" data-scenario="minishop_mysql_down">
+              <div class="chaos-top"><span class="text-amber">MySQL 中断</span><em class="text-amber">L3</em></div>
+              <small>有状态库强审批</small>
             </button>
 
             <button class="chaos-cell" data-scenario="alert_storm">
@@ -339,8 +342,8 @@
             </button>
 
             <button class="chaos-cell reset-cell" id="btn-reset-target">
-              <div class="chaos-top"><span class="text-green">重置健康基线</span><em class="text-muted">RST</em></div>
-              <small>恢复 v1.4.2 稳定</small>
+              <div class="chaos-top"><span class="text-green">恢复全栈健康</span><em class="text-muted">RST</em></div>
+              <small>确保全部容器在线</small>
             </button>
           </div>
         </div>
@@ -374,6 +377,6 @@
   <!-- Toast -->
   <div id="noc-toast" class="noc-toast hidden mono"></div>
 
-  <script src="/static/app.js?v=2.1"></script>
+  <script src="/static/app.js?v=3.0"></script>
 </body>
 </html>

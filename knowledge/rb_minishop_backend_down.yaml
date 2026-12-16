@@ -1,0 +1,32 @@
+id: rb-minishop-backend-down
+title: "MiniShop Spring Boot 后端服务不可用自动恢复 SOP"
+alert_names:
+  - MiniShopBackendDown
+  - MiniShopBackendSlow
+service: minishop-backend
+risk_level: L2
+remediation_action_id: restart_service
+keywords:
+  - minishop-backend
+  - minishop
+  - spring
+  - java
+  - categories
+  - backend
+  - 后端不可用
+  - 商城后端
+symptoms:
+  - "Blackbox 探针 probe_success{service='minishop-backend'} == 0"
+  - "GET /api/categories/tree 无响应或未返回 code=200"
+  - "minishop-backend 容器处于 exited/unhealthy 状态，或日志出现异常退出"
+diagnostic_steps:
+  - "调用 check_service_health 检查 minishop-backend 容器状态与 /api/categories/tree 接口"
+  - "调用 check_service_health 检查上游依赖 minishop-mysql 是否存活（排除数据库宕机连带故障）"
+  - "调用 fetch_service_logs 读取 minishop-backend 最近 Spring Boot 日志定位异常"
+verification_check: "重启/拉起 minishop-backend 后，轮询 /api/categories/tree 返回 HTTP 200 且正文包含 code=200。"
+rollback_strategy: "若 45 秒内未通过接口内容校验，触发熔断并升级值班 SRE 分析 JVM 日志。"
+sop_markdown: |
+  ### 处置标准 (L2 无状态应用自动自愈)
+  1. 首先核实 `minishop-mysql` 数据库处于健康状态（若数据库也挂，则根因在数据库，须转 L3 数据库恢复流程）。
+  2. 确认仅为无状态应用 `minishop-backend` 异常后，执行白名单动作 `restart_service` 拉起/重启容器。
+  3. 自动轮询业务接口 `/api/categories/tree` 确认返回 `"code":200` 即闭环。

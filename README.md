@@ -85,6 +85,7 @@ docker compose up -d --build
 ---
 
 ## 配套文档导航
+- 🔌 [企业存量业务非侵入接入指南（轻量 CMDB `services.yaml` + MiniShop 案例）](docs/ONBOARDING.md)
 - 📘 [保姆级 Linux 云服务器部署与演练手册](docs/DEPLOYMENT.md)
 - 🏗️ [通俗版技术架构与核心原理解析](docs/ARCHITECTURE.md)
 - 🎯 [运维求职简历写法模板与 20 道面试高频追问话术](docs/INTERVIEW_GUIDE.md)

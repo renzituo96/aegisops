@@ -1,0 +1,26 @@
+id: rb-minishop-web-down
+title: "MiniShop Vue3 + Nginx 前端网关不可用自动恢复 SOP"
+alert_names:
+  - MiniShopWebDown
+service: minishop-web
+risk_level: L2
+remediation_action_id: restart_service
+keywords:
+  - minishop-web
+  - nginx
+  - frontend
+  - 商城前端
+  - 首页不可用
+symptoms:
+  - "Blackbox 探针 probe_success{service='minishop-web'} == 0"
+  - "商城首页 :80 无法访问或 minishop-web 容器异常退出"
+diagnostic_steps:
+  - "调用 check_service_health 核查 minishop-web 容器运行状态与首页 HTTP 响应"
+  - "调用 fetch_service_logs 读取 Nginx access/error 日志排查配置或进程异常"
+verification_check: "执行 restart_service 拉起 minishop-web 后，验证 GET http://minishop-web:80/ 返回 HTTP 200。"
+rollback_strategy: "若重启仍不可用，转人工核查宿主机 80 端口占用或 Nginx 配置语法。"
+sop_markdown: |
+  ### 处置标准 (L2 前端网关自动自愈)
+  1. 核查 `minishop-web` 容器状态与 Nginx 错误日志。
+  2. 执行受控白名单动作 `restart_service` 拉起前端网关容器。
+  3. 验证商城首页返回 HTTP 200 与静态资源正常加载。
