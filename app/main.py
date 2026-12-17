@@ -29,15 +29,11 @@ async def _telemetry_loop() -> None:
             registry.sync_prometheus_sd()
         except Exception:
             pass
-    tick = 0
     while True:
         try:
             await collector.sample_once(include_containers=True)
-            if tick % 3 == 0 and get_settings().aegis_runtime_mode == "docker":
-                await asyncio.to_thread(registry.discover_docker_labeled_services)
         except Exception:
             pass
-        tick += 1
         await asyncio.sleep(5)
 
 

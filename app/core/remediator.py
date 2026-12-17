@@ -281,10 +281,10 @@ class Remediator:
 
         # CMDB Docker container verification (real HTTP/content/TCP probe!)
         if cmdb_svc is not None and action_id in ("restart_service", "restart_database", "clear_upstream_fault"):
-            role = str(cmdb_svc.get("role", "stateless_app"))
-            # Java Spring Boot & MySQL need up to 45s to finish cold boot cleanly
-            max_attempts = 26 if role in ("stateless_app", "stateful_db") else 12
-            delay = 2.0 if role in ("stateless_app", "stateful_db") else 1.0
+            is_manual = self.registry.requires_manual_approval(target)
+            # Java Spring Boot & MySQL need up to ~50s for cold boot; Nginx resolves on first check
+            max_attempts = 26
+            delay = 2.0
             last_detail = "等待容器就绪"
 
             for _ in range(max_attempts):
@@ -293,17 +293,17 @@ class Remediator:
                     health = await self.toolkit.check_service_health(target)
                     last_detail = str(health.get("probe_detail", ""))
                     if health.get("healthy"):
-                        # For stateful DB recovery, ALSO verify primary backend API query succeeds!
-                        if role == "stateful_db":
+                        # For manual/DB recovery, ALSO verify primary backend API query succeeds!
+                        if is_manual:
                             api_svc = self.registry.primary_api_service()
-                            if api_svc:
+                            if api_svc and api_svc["name"] != target:
                                 api_h = await self.toolkit.check_service_health(api_svc["name"])
                                 if api_h.get("healthy"):
                                     return (
                                         True,
                                         f"恢复验证通过：{target} ({last_detail}) 已恢复，且业务接口 {api_svc['name']} ({api_h.get('probe_detail')}, {api_h.get('latency_ms')}ms) 读写正常。",
                                     )
-                                last_detail = f"{target} TCP 已通，等待 {api_svc['name']} 恢复({api_h.get('probe_detail')})"
+                                last_detail = f"{target} 端口已通，等待 {api_svc['name']} 恢复({api_h.get('probe_detail')})"
                                 continue
                         return (
                             True,

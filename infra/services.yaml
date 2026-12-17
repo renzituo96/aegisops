@@ -1,20 +1,22 @@
 # ==============================================================================
-# AegisOps 轻量级 CMDB 业务接入清单 (Configuration-Driven Service Registry)
-# 新增公司业务系统只需在此登记服务信息与健康探针，无需修改 AegisOps 平台源码
+# AegisOps 业务服务清单（由 Web 控制台「+ 接入服务」自动维护）
+# 仅包含两种审批角色：
+#   - auto   : AI 自动审批（普通前端/后端服务，AI 诊断后自动修复并验证）
+#   - manual : 人工审批（数据库/缓存等核心组件，AI 诊断后挂起，等人工点击批准）
 # ==============================================================================
 
 project:
   name: MiniShop
-  display_name: "MiniShop 真实电商系统"
+  display_name: "MiniShop 商城"
   entry_port: 80
-  entry_label: "打开 MiniShop 商城"
+  entry_label: "打开商城"
 
 services:
   - name: minishop-web
     display_name: "minishop-web"
-    subtitle: "Vue3 + Nginx 商城前端"
+    subtitle: "商城前端 (Vue3 + Nginx)"
     container: minishop-web
-    role: gateway
+    role: auto
     port: 80
     probe_type: http
     health_url: http://minishop-web:80/
@@ -27,9 +29,9 @@ services:
 
   - name: minishop-backend
     display_name: "minishop-backend"
-    subtitle: "Spring Boot 3 + Java 21"
+    subtitle: "商城后端 (Spring Boot)"
     container: minishop-backend
-    role: stateless_app
+    role: auto
     port: 8080
     probe_type: http
     health_url: http://minishop-backend:8080/api/categories/tree
@@ -43,9 +45,9 @@ services:
 
   - name: minishop-mysql
     display_name: "minishop-mysql"
-    subtitle: "MySQL 8.0 (shop 库)"
+    subtitle: "核心数据库 (MySQL 8.0)"
     container: minishop-mysql
-    role: stateful_db
+    role: manual
     port: 3306
     probe_type: tcp
     host: minishop-mysql

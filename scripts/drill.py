@@ -125,28 +125,28 @@ def cmd_status(args: argparse.Namespace) -> None:
         f"平均 MTTR {metrics.get('avg_mttr_seconds', 0)}s"
     )
 
-    print("\n[CMDB 纳管服务]")
+    print("\n[已接入服务]")
     for svc in services.get("items", []):
         lh = svc.get("live_health") or {}
-        state = "UP" if lh.get("healthy", True) else "DOWN"
+        state = "正常" if lh.get("healthy", True) else "异常"
         lat = f"{lh.get('latency_ms', '-')}ms" if lh else "-"
-        role = svc.get("role", "-")
-        guard = "L3审批" if role == "stateful_db" else "L2自愈"
+        role = svc.get("role", "auto")
+        guard = "人工审批" if role == "manual" else "AI 自动"
         print(
-            f"  - {svc['name']:<20} [{state:<4}] role={role:<13} ({guard}) "
-            f"lat={lat:<8} target={svc.get('health_url') or (str(svc.get('host', svc['name'])) + ':' + str(svc.get('port', '')))}"
+            f"  - {svc['name']:<20} [{state}] 模式={guard:<6} "
+            f"延迟={lat:<8} 地址={svc.get('health_url') or (str(svc.get('host', svc['name'])) + ':' + str(svc.get('port', '')))}"
         )
 
     items = pending.get("items", [])
     if items:
-        print(f"\n[待处理 L3 高危审批 ({len(items)})]")
+        print(f"\n[待人工审批工单 ({len(items)})]")
         for ap in items:
             print(
-                f"  - Action #{ap['id']} (Incident #{ap['incident_id']}) "
-                f"action={ap['action_id']} params={ap.get('action_params')}"
+                f"  - 工单 #{ap['id']} (事件 #{ap['incident_id']}) "
+                f"操作={ap['action_id']} 目标={ap.get('action_params')}"
             )
     else:
-        print("\n[待处理 L3 高危审批] 无")
+        print("\n[待人工审批工单] 无")
 
 
 def cmd_trigger(args: argparse.Namespace, scenario_key: str) -> None:

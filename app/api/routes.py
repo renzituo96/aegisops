@@ -163,11 +163,11 @@ async def list_knowledge() -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------
-# Zero-Script Service Onboarding & CMDB Management API (Web UI + Docker Labels)
+# Web UI Service Onboarding & Management API (auto / manual)
 # ------------------------------------------------------------------------------
 @router.get("/services")
 async def list_cmdb_services() -> dict[str, Any]:
-    """List all onboarded production services in CMDB with live health status."""
+    """List all onboarded services with live health status."""
     registry = get_service_registry()
     snap = get_telemetry().snapshot()
     health_map = snap.get("services_health", {})
@@ -181,7 +181,7 @@ async def list_cmdb_services() -> dict[str, Any]:
 
 @router.post("/services")
 async def onboard_service(req: ServiceOnboardRequest) -> dict[str, Any]:
-    """Onboard or update a production service (auto-updates CMDB, Prometheus File-SD, and Runbook)."""
+    """Onboard or update a service via Web Console (auto-updates Prometheus File-SD & SOP)."""
     registry = get_service_registry()
     try:
         res = registry.upsert_service(
@@ -194,24 +194,23 @@ async def onboard_service(req: ServiceOnboardRequest) -> dict[str, Any]:
             upstream=req.upstream,
             project_name=req.project_name,
             mem_limit_mb=req.mem_limit_mb,
-            source="web_ui",
             auto_runbook=True,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
+    role_norm = res["service"]["role"]
     get_db().log_audit(
-        actor="sre-console",
+        actor="管理员",
         event_type="service_onboarded",
-        risk_level="L3" if req.role == "stateful_db" else "L2",
+        risk_level="L3" if role_norm == "manual" else "L2",
         detail={
             "service": req.name,
             "target": req.target,
-            "role": req.role,
+            "role": role_norm,
             "sd_sync": res["sd_sync"],
         },
     )
-    # Refresh health immediately and invalidate container cache for next cycle
     collector = get_telemetry()
     collector.invalidate_container_cache()
     try:
@@ -223,7 +222,7 @@ async def onboard_service(req: ServiceOnboardRequest) -> dict[str, Any]:
 
 @router.delete("/services/{service_name}")
 async def remove_cmdb_service(service_name: str) -> dict[str, Any]:
-    """Offboard a service from CMDB and Prometheus File-SD."""
+    """Remove a service and sync Prometheus File-SD."""
     registry = get_service_registry()
     try:
         res = registry.remove_service(service_name)
@@ -231,7 +230,7 @@ async def remove_cmdb_service(service_name: str) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
 
     get_db().log_audit(
-        actor="sre-console",
+        actor="管理员",
         event_type="service_removed",
         risk_level="L2",
         detail={"service": service_name, "sd_sync": res["sd_sync"]},
@@ -243,27 +242,6 @@ async def remove_cmdb_service(service_name: str) -> dict[str, Any]:
     except Exception:
         pass
     return {"ok": True, **res}
-
-
-@router.post("/services/discover")
-async def trigger_docker_label_discovery() -> dict[str, Any]:
-    """Scan running Docker containers for label `aegis.enable=true` and auto-onboard them."""
-    registry = get_service_registry()
-    discovered = await asyncio.to_thread(registry.discover_docker_labeled_services)
-    if discovered:
-        get_db().log_audit(
-            actor="docker-discovery",
-            event_type="services_auto_discovered",
-            risk_level="L1",
-            detail={"discovered": discovered},
-        )
-        collector = get_telemetry()
-        collector.invalidate_container_cache()
-        try:
-            await collector.sample_once(include_containers=False)
-        except Exception:
-            pass
-    return {"ok": True, "discovered": discovered, "total_services": len(registry.services)}
 
 
 # ------------------------------------------------------------------------------
@@ -370,8 +348,8 @@ def _ensure_cmdb_containers_running() -> list[str]:
     registry = get_service_registry()
     client = docker.from_env()
     started: list[str] = []
-    # Boot stateful DBs first, then stateless apps, then gateways
-    order = {"stateful_db": 0, "stateless_app": 1, "gateway": 2}
+    # Boot manual/DB containers first, then auto services
+    order = {"manual": 0, "auto": 1}
     ordered = sorted(registry.services, key=lambda s: order.get(str(s.get("role")), 5))
     for svc in ordered:
         cname = str(svc.get("container") or svc.get("name"))

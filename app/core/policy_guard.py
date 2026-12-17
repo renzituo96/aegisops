@@ -130,18 +130,18 @@ class PolicyGuard:
                 reason=f"安全阻断：目标 '{target}' 不在允许操作白名单 ({', '.join(allowed_targets)}) 内。",
             )
 
-        # 3. Authoritative risk level override (LLM cannot downgrade L3 or stateful_db!)
+        # 3. Authoritative approval override (manual-role services & high-risk actions MUST wait for human approval)
         overridden = False
         effective_risk = llm_risk_level
         if RISK_ORDER[spec.min_risk_level] > RISK_ORDER[llm_risk_level]:
             effective_risk = spec.min_risk_level
             overridden = True
 
-        stateful_override = False
-        if self.registry.is_stateful_db(target) and effective_risk != RiskLevel.L3:
+        manual_role_override = False
+        if self.registry.requires_manual_approval(target) and effective_risk != RiskLevel.L3:
             effective_risk = RiskLevel.L3
             overridden = True
-            stateful_override = True
+            manual_role_override = True
 
         # 4. Circuit Breaker: check repeated failures in last 15 minutes
         recent_target_actions = self.db.get_recent_actions_for_target(
@@ -163,20 +163,20 @@ class PolicyGuard:
                 ),
             )
 
-        # 5. L3 always requires human approval
+        # 5. Manual approval actions always require human confirmation
         if effective_risk == RiskLevel.L3:
             extra_note = ""
-            if stateful_override:
-                extra_note = f"（CMDB 识别 '{target}' 为有状态数据库 stateful_db，已强制提级为 L3）"
+            if manual_role_override:
+                extra_note = f"（服务 '{target}' 已设为人工审批保护，AI 不可直接操作）"
             elif overridden:
-                extra_note = f"（护栏已将 AI 评估的 {llm_risk_level.value} 强制提级为 L3）"
+                extra_note = "（系统安全策略强制要求人工审批）"
             return PolicyDecision(
                 allowed=True,
                 effective_risk_level=RiskLevel.L3,
                 require_approval=True,
                 blocked=False,
                 overridden_from_llm=overridden,
-                reason=f"L3 高危变更拦截：{spec.title} 必须经值班运维人工审批后方可执行。{extra_note}",
+                reason=f"人工审批拦截：{spec.title} 需管理员确认批准后方可执行。{extra_note}",
             )
 
         # 6. L2 Cooldown check (prevent restart flapping)
@@ -222,5 +222,5 @@ class PolicyGuard:
             require_approval=False,
             blocked=False,
             overridden_from_llm=overridden,
-            reason=f"L2 安全策略放行：命中白名单幂等动作 '{spec.title}'，允许自动自愈并执行恢复验证。",
+            reason=f"AI 自动审批放行：命中受控动作 '{spec.title}'，自动执行恢复并验证结果。",
         )

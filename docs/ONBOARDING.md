@@ -1,9 +1,9 @@
-# 从零搭建 MiniShop + AegisOps 全栈及新业务零脚本接入完整手册
+# 从零搭建 MiniShop + AegisOps 及新业务页面接入完整手册
 
 本手册适用于**拿到一台全新的空白 Linux 云服务器**后，独立完成以下三件事：
-1. **从零搭建生产联合环境**：部署真实电商系统 **MiniShop**（Spring Boot 3 + Vue 3 + MySQL 8.0）并通过 **AegisOps**（Prometheus File-SD + Blackbox + Alertmanager + 大模型 RCA + 安全护栏 + 纯生产大屏）实现非侵入式全自动运维；
-2. **零脚本接入任意新业务**：后续接入公司其他项目（Java / Go / Node / Python / Redis / PostgreSQL 等）**无需脚本、无需手改 Prometheus/Alertmanager 配置、无需重启监控**，支持「Web 控制台 10 秒点选接入」与「Docker Label 自动发现」两种零脚本方式；
-3. **命令行故障演示与验收**：使用独立脚本 `scripts/drill.py` 完成运维验证或面试现场演示，与生产大屏完全解耦。
+1. **从零搭建生产环境**：部署真实电商系统 **MiniShop**（Spring Boot 3 + Vue 3 + MySQL 8.0）与 **AegisOps** 智能运维大屏；
+2. **页面一键接入任意新业务**：接入其他项目**无需脚本、无需改监控配置、无需重启**，在页面点击 **`+ 接入服务`** 填写 3 项信息即可 5 秒自动生效，只分 **「AI 自动审批」** 与 **「人工审批」** 两种角色；
+3. **命令行演练与面试演示**：使用独立脚本 `scripts/drill.py` 触发可控故障，与生产大屏完全解耦。
 
 ---
 
@@ -329,81 +329,29 @@ curl -s 'http://127.0.0.1:9090/api/v1/query?query=probe_success'
 打开浏览器验收两个入口：
 - **MiniShop 真实电商**：`http://<你的服务器IP>`
 - **AegisOps 纯生产可视化大屏**：`http://<你的服务器IP>:8000`
-  - 顶部状态栏显示 `DOCKER · 7/7 UP | PROM 4/4 UP`；
-  - 右中栏 **「CMDB 纳管服务状态」** 实时展示 3 个核心业务服务的延迟、角色与护栏级别（L2 / L3）。
+  - 顶部状态栏显示 `服务 7/7 正常 | 探针 4/4 正常`；
+  - 右中栏 **「已接入服务」** 实时展示 3 个核心业务服务的延迟与审批角色（`AI 自动` / `人工审批`）。
 
 ---
 
-## 第四部分：接入任意新业务（零脚本、零改监控配置、零重启）
+## 第四部分：接入任意新业务（页面 10 秒点选接入，0 脚本、0 重启）
 
-当你需要把**公司其他业务项目**（例如 Go/Java 支付服务 `pay-service:8090` 和缓存 `pay-redis:6379`）接入 AegisOps 时，**不需要编写任何接入脚本，不需要手动编辑 `prometheus.yml` / `alert_rules.yml` / `knowledge/*.yaml`，也不需要重启任何监控容器**。
+当你需要把**公司其他业务项目**（例如支付服务 `pay-service:8090` 和数据库 `pay-mysql:3306`）接入 AegisOps 时，**不需要脚本，不需要手动编辑监控配置，也不需要重启任何容器**。
 
-### 唯一前置条件：网络互通
+### 第 1 步：打通网络（唯一前置条件）
 - **同机 Docker 业务**：在新业务的 `docker-compose.yml` 中把容器挂入共享网络 `aegis-net`（`networks: [app-net, aegis-net]`，并在文件底部声明 `aegis-net: { external: true }`）。
-- **跨服务器 / 物理机业务**：只要 AegisOps 宿主机与业务内网互通，探测地址直接填 `http://<业务内网IP>:<端口>/health` 或 `<业务内网IP>:<端口>` 即可。
+- **跨服务器 / 内网业务**：只要 AegisOps 宿主机与业务内网互通，探测地址直接填 `http://<业务内网IP>:<端口>/health` 或 `<业务内网IP>:<端口>` 即可。
 
-随后**任选以下两种零脚本方式之一**完成接入：
-
----
-
-### 方式一（推荐）：Web 控制台 10 秒点选接入
-
-1. 打开 AegisOps 生产大屏 `http://<服务器IP>:8000`，点击右上角 **`+ 接入服务`**（或右侧 CMDB 卡片上的 **`+ 接入`**）。
-2. 在弹窗中仅需填写 3 项核心信息后点击 **「确认接入」**：
-   - **服务名称**：例如 `pay-service`（默认与容器名一致，可按需修改容器名）
-   - **服务角色（自动决定安全护栏）**：
-     - `gateway`（前端/网关）→ **L2 自动自愈**
-     - `stateless_app`（无状态应用）→ **L2 自动自愈**
-     - `stateful_db`（MySQL / PostgreSQL / Redis / MongoDB）→ **强制 L3 人工审批（AI 无法绕过）**
-   - **探测地址**：HTTP 填完整 URL（如 `http://pay-service:8090/health`），数据库/缓存填 `host:port`（如 `pay-redis:6379`）。
-3. **后台全自动完成 4 件事（约 5 秒全链路生效）**：
-   - 持久化登记至 `infra/services.yaml` 轻量 CMDB；
-   - 原子写入 Prometheus `file_sd_configs` 目标文件（`infra/prometheus/sd/sd_*.json`），Prometheus 每 5 秒热加载，**无需 reload / restart**；
-   - 通用标签驱动告警规则（`ServiceDown` / `DatabaseDown` / `ServiceLatencyHigh`）自动生效；
-   - 自动在 `knowledge/` 生成默认基线 Runbook SOP（若该服务已有手写 SOP 则保留不覆盖）。
-4. **一键摘除**：需要下线服务时，直接在「CMDB 纳管服务状态」列表点击对应服务的 **`移除`**，监控目标与自动 SOP 同步清理。
-
----
-
-### 方式二（适合多容器/IaC）：Docker Label 全自动发现
-
-如果不想点界面，只需在新业务的 `docker-compose.yml` 中给容器加上 3 行标准 `labels:`：
-
-```yaml
-services:
-  pay-service:
-    image: your-registry/pay-service:latest
-    container_name: pay-service
-    networks: [pay-net, aegis-net]
-    labels:
-      aegis.enable: "true"
-      aegis.role: "stateless_app"               # gateway | stateless_app | stateful_db
-      aegis.health: "http://pay-service:8090/health"
-      # 以下为可选标签：
-      aegis.subtitle: "支付核心微服务"
-      aegis.keyword: '"code":200'               # 需要校验响应体时填写
-      aegis.project: "PayCenter"
-
-  pay-redis:
-    image: redis:7-alpine
-    container_name: pay-redis
-    networks: [pay-net, aegis-net]
-    labels:
-      aegis.enable: "true"
-      aegis.role: "stateful_db"                 # 强制 L3 人工审批护栏！
-      aegis.health: "pay-redis:6379"
-      aegis.subtitle: "支付缓存 Redis"
-
-networks:
-  pay-net:
-    driver: bridge
-  aegis-net:
-    external: true
-```
-
-启动新业务容器（`docker compose up -d`）后：
-- AegisOps 后台每 **15 秒** 自动扫描带 `aegis.enable=true` 的容器（也可点击控制台 **「自动发现」** 按钮立即触发）；
-- 自动完成 CMDB 登记 → Prometheus File-SD 纳管 → 通用告警规则覆盖 → 基线 SOP 生成，全程 **0 脚本、0 界面点击、0 重启**！
+### 第 2 步：在控制台页面点选接入（10 秒完成）
+1. 打开 AegisOps 监控大屏 `http://<服务器IP>:8000`，点击右上角 **`+ 接入服务`**。
+2. 只需填写 **3 项必填信息** 后点击 **「确认接入（5 秒自动生效）」**：
+   - **服务名称**：例如 `pay-service` 或 `pay-mysql`（与容器名一致时支持自动重启/拉起）
+   - **审批角色（二选一）**：
+     - **`AI 自动审批`**：适用于前端、后端接口等普通服务。故障发生后，AI 诊断定位原因并**自动执行恢复与验活**。
+     - **`人工审批`**：适用于数据库、缓存等核心有状态服务。故障发生后，AI 诊断出原因后**强制挂起**，必须等管理员在页面点「批准执行」才会操作。
+   - **探测地址**：网页/接口填完整 URL（如 `http://pay-service:8090/health`），数据库/缓存填 `主机:端口`（如 `pay-mysql:3306`）。
+3. **提交后 5 秒内自动生效**：后台自动保存服务清单、原子更新 Prometheus File-SD 目标文件（5 秒热加载，无需重启）、套用对应审批告警规则并生成默认知识库方案。
+4. **随时移除**：再次点击 **`+ 接入服务`**，在下方「已接入服务列表」中点击对应服务的 **`移除`** 即可自动摘除监控。
 
 ---
 

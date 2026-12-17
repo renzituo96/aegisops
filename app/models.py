@@ -119,11 +119,11 @@ class ChaosScenarioRequest(BaseModel):
 
 
 class ServiceOnboardRequest(BaseModel):
-    """Zero-script Web UI request to onboard/update a production service into CMDB & File-SD."""
+    """Web UI request to onboard/update a service (role: 'auto' | 'manual')."""
 
     name: str
     target: str
-    role: str = "stateless_app"
+    role: str = "auto"
     container: str = ""
     subtitle: str = ""
     expect_keyword: str = ""

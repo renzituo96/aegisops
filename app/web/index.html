@@ -3,22 +3,22 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>AegisOps · 智能运维态势感知大屏</title>
-  <link rel="stylesheet" href="/static/styles.css?v=4.1" />
+  <title>AegisOps · 智能运维监控大屏</title>
+  <link rel="stylesheet" href="/static/styles.css?v=5.1" />
 </head>
 <body>
   <div id="noc-screen" class="noc-screen">
-    <!-- 1. MATHEMATICALLY CENTERED PRODUCTION COMMAND HEADER -->
+    <!-- 1. 顶部状态与快捷操作栏 -->
     <header class="noc-header">
       <div class="header-left mono">
         <span class="cluster-pill">
           <span class="dot blink" id="hdr-cluster-dot"></span>
-          <span id="hdr-cluster-text">CLUSTER: LOADING</span>
+          <span id="hdr-cluster-text">服务检测中</span>
         </span>
         <span class="sep">|</span>
-        <span class="text-cyan" id="hdr-llm-text">LLM: --</span>
+        <span class="text-cyan" id="hdr-llm-text">AI: --</span>
         <span class="sep hide-lg">|</span>
-        <span class="text-muted hide-lg" id="hdr-prom-text">FILE-SD 5s</span>
+        <span class="text-muted hide-lg" id="hdr-prom-text">探针 --</span>
       </div>
 
       <div class="header-center">
@@ -27,8 +27,8 @@
           <path d="M12 11H31L36 6" stroke="#38bdf8" stroke-opacity="0.3" stroke-width="1" />
         </svg>
         <div class="title-wrap">
-          <h1>AEGISOPS <span>智能运维态势感知大屏</span></h1>
-          <div class="subtitle mono">CMDB FILE-SD · AI RCA · GUARDED REMEDIATION</div>
+          <h1>AEGISOPS <span>智能运维监控大屏</span></h1>
+          <div class="subtitle">实时监测 · AI 根因诊断 · 自动与人工双模式审批</div>
         </div>
         <svg class="wing hide-sm" width="44" height="14" viewBox="0 0 44 14" fill="none" aria-hidden="true">
           <path d="M44 7H14L7 1H0" stroke="#38bdf8" stroke-opacity="0.6" stroke-width="1.2" />
@@ -40,18 +40,18 @@
         <span id="live-clock" class="mono tabular clock hide-md">--:--:--</span>
         <a id="btn-open-shop" href="#" target="_blank" rel="noopener" class="noc-btn noc-btn-shop">打开商城</a>
         <button id="btn-open-services" class="noc-btn noc-btn-cyan">+ 接入服务</button>
-        <button id="btn-open-kb" class="noc-btn">知识库 (<span id="kb-count-badge">8</span>)</button>
-        <button id="btn-open-audit" class="noc-btn">全量审计</button>
+        <button id="btn-open-kb" class="noc-btn">知识库 (<span id="kb-count-badge">0</span>)</button>
+        <button id="btn-open-audit" class="noc-btn">操作日志</button>
       </div>
     </header>
 
-    <!-- 2. UNIFORM 5-COLUMN KPI RIBBON -->
+    <!-- 2. 顶部 5 项核心指标 -->
     <section class="kpi-row" aria-label="核心运维指标">
       <div class="hud-panel kpi-card">
         <div class="kpi-info">
-          <div class="kpi-label">告警降噪收敛率</div>
+          <div class="kpi-label">告警降噪率</div>
           <div class="kpi-val text-cyan mono tabular" id="kpi-noise">0.0%</div>
-          <div class="kpi-sub mono" id="kpi-noise-sub">已抑制 0 / 0 条</div>
+          <div class="kpi-sub mono" id="kpi-noise-sub">已过滤 0 / 0 条重复告警</div>
         </div>
         <svg width="46" height="46" viewBox="0 0 48 48" class="shrink-0">
           <circle cx="24" cy="24" r="19" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="4" />
@@ -62,9 +62,9 @@
 
       <div class="hud-panel kpi-card">
         <div class="kpi-info">
-          <div class="kpi-label">平均诊断 MTTD</div>
+          <div class="kpi-label">平均诊断耗时</div>
           <div class="kpi-val mono tabular" id="kpi-mttd">0.0<span class="kpi-unit">s</span></div>
-          <div class="kpi-sub mono text-green">AI 只读工具链定位</div>
+          <div class="kpi-sub text-green">AI 自动排查定位</div>
         </div>
         <svg width="54" height="32" viewBox="0 0 56 34" class="shrink-0">
           <polyline fill="none" stroke="#38bdf8" stroke-width="1.8" points="2,26 12,21 22,23 33,13 44,16 54,7" />
@@ -74,9 +74,9 @@
 
       <div class="hud-panel kpi-card">
         <div class="kpi-info">
-          <div class="kpi-label">平均恢复 MTTR</div>
+          <div class="kpi-label">平均恢复耗时</div>
           <div class="kpi-val text-green mono tabular" id="kpi-mttr">0.0<span class="kpi-unit">s</span></div>
-          <div class="kpi-sub mono" id="kpi-mttr-sub">已闭环 0 / 0 事件</div>
+          <div class="kpi-sub mono" id="kpi-mttr-sub">已解决 0 / 0 起</div>
         </div>
         <svg width="54" height="32" viewBox="0 0 56 34" class="shrink-0">
           <polyline fill="none" stroke="#10b981" stroke-width="1.8" points="2,28 14,24 25,19 36,15 46,11 54,8" />
@@ -86,9 +86,9 @@
 
       <div class="hud-panel kpi-card">
         <div class="kpi-info">
-          <div class="kpi-label">L2 自动自愈率</div>
+          <div class="kpi-label">AI 自动修复率</div>
           <div class="kpi-val text-green mono tabular" id="kpi-auto-rate">0<span class="kpi-unit">%</span></div>
-          <div class="kpi-sub mono" id="kpi-auto-sub">成功 0 / 尝试 0</div>
+          <div class="kpi-sub mono" id="kpi-auto-sub">成功 0 / 尝试 0 次</div>
         </div>
         <svg width="46" height="46" viewBox="0 0 48 48" class="shrink-0">
           <circle cx="24" cy="24" r="19" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="4" />
@@ -99,9 +99,9 @@
 
       <div class="hud-panel kpi-card" id="kpi-l3-card">
         <div class="kpi-info">
-          <div class="kpi-label" id="kpi-l3-label">L3 高危拦截待审批</div>
+          <div class="kpi-label">待人工审批</div>
           <div class="kpi-val text-amber mono tabular" id="kpi-pending">0</div>
-          <div class="kpi-sub mono" id="kpi-l3-sub">累计拦截高危变更 0 次</div>
+          <div class="kpi-sub mono" id="kpi-l3-sub">累计拦截人工确认 0 次</div>
         </div>
         <svg width="46" height="46" viewBox="0 0 48 48" class="shrink-0">
           <circle cx="24" cy="24" r="19" fill="none" stroke="rgba(148,163,184,0.16)" stroke-width="4" />
@@ -111,91 +111,80 @@
       </div>
     </section>
 
-    <!-- 3. PURE-PRODUCTION 3-COLUMN EQUAL-HEIGHT COMMAND GRID -->
+    <!-- 3. 三栏主体大屏 -->
     <section class="main-grid">
-      <!-- ==================== LEFT COLUMN ==================== -->
+      <!-- ==================== 左栏：监控曲线 + 内存水位 + 审批分布 ==================== -->
       <div class="col-stack">
-        <!-- L1: Live Dual-Series Telemetry Chart -->
         <div class="hud-panel">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>核心业务延迟与 5xx 实时曲线</div>
+            <div class="panel-hd-title"><span class="hd-bar"></span>业务响应延迟与错误率</div>
             <span class="hd-meta mono tabular text-cyan" id="chart-live-readout">--ms · --%</span>
           </div>
           <div class="panel-body">
             <canvas id="telemetry-chart" class="chart-canvas" height="112"></canvas>
             <div class="chart-legend mono">
-              <span><i class="legend-line bg-cyan"></i>P95 延迟(ms)</span>
-              <span><i class="legend-line bg-red"></i>5xx 率(%)</span>
-              <span>实时 5s 采样</span>
+              <span><i class="legend-line bg-cyan"></i>响应延迟(ms)</span>
+              <span><i class="legend-line bg-red"></i>错误率(%)</span>
+              <span>每 5 秒刷新</span>
             </div>
           </div>
         </div>
 
-        <!-- L2: Container Cluster Resource Waterline -->
         <div class="hud-panel">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>容器集群资源水位</div>
+            <div class="panel-hd-title"><span class="hd-bar"></span>服务内存与资源占用</div>
             <span class="hd-meta mono tabular text-green" id="containers-total-mem">-- MiB</span>
           </div>
           <div class="panel-body container-bars mono" id="container-bars"></div>
           <div class="panel-footer mono">
-            <span>宿主机可用 RAM: <strong id="host-avail-ram">--</strong></span>
-            <span>Swap 占用: <strong class="text-green" id="host-swap-pct">0.0%</strong></span>
+            <span>服务器可用内存: <strong id="host-avail-ram">--</strong></span>
+            <span>Swap: <strong class="text-green" id="host-swap-pct">0.0%</strong></span>
           </div>
         </div>
 
-        <!-- L3: Risk Breakdown & Guardrails -->
         <div class="hud-panel flex-1">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>安全分级与护栏统计</div>
-            <span class="hd-meta mono text-green">GUARD ON</span>
+            <div class="panel-hd-title"><span class="hd-bar"></span>审批方式分布</div>
+            <span class="hd-meta text-green">安全保护已开启</span>
           </div>
           <div class="panel-body flex-col-between">
             <div class="donut-row">
               <svg width="82" height="82" viewBox="0 0 88 88" class="shrink-0">
                 <circle cx="44" cy="44" r="33" fill="none" stroke="rgba(148,163,184,0.14)" stroke-width="9" />
-                <circle id="donut-l2" cx="44" cy="44" r="33" fill="none" stroke="#10b981" stroke-width="9" stroke-dasharray="0 207" transform="rotate(-90 44 44)" />
-                <circle id="donut-l3" cx="44" cy="44" r="33" fill="none" stroke="#f59e0b" stroke-width="9" stroke-dasharray="0 207" stroke-dashoffset="0" transform="rotate(-90 44 44)" />
-                <circle id="donut-l1" cx="44" cy="44" r="33" fill="none" stroke="#38bdf8" stroke-width="9" stroke-dasharray="0 207" stroke-dashoffset="0" transform="rotate(-90 44 44)" />
+                <circle id="donut-auto" cx="44" cy="44" r="33" fill="none" stroke="#10b981" stroke-width="9" stroke-dasharray="0 207" transform="rotate(-90 44 44)" />
+                <circle id="donut-manual" cx="44" cy="44" r="33" fill="none" stroke="#f59e0b" stroke-width="9" stroke-dasharray="0 207" stroke-dashoffset="0" transform="rotate(-90 44 44)" />
                 <text x="44" y="42" text-anchor="middle" fill="#f8fafc" font-size="13" font-weight="700" font-family="monospace">100%</text>
-                <text x="44" y="55" text-anchor="middle" fill="#94a3b8" font-size="11">受控闭环</text>
+                <text x="44" y="55" text-anchor="middle" fill="#94a3b8" font-size="11">安全受控</text>
               </svg>
               <div class="donut-legend">
                 <div class="donut-item">
-                  <span><i class="swatch bg-green"></i>L2 自动自愈</span>
-                  <span class="mono tabular text-green" id="dist-l2">0%</span>
+                  <span><i class="swatch bg-green"></i>AI 自动审批</span>
+                  <span class="mono tabular text-green" id="dist-auto">0% (0)</span>
                 </div>
                 <div class="donut-item">
-                  <span><i class="swatch bg-amber"></i>L3 审批拦截</span>
-                  <span class="mono tabular text-amber" id="dist-l3">0%</span>
-                </div>
-                <div class="donut-item">
-                  <span><i class="swatch bg-cyan"></i>L1 观察降噪</span>
-                  <span class="mono tabular text-cyan" id="dist-l1">0%</span>
+                  <span><i class="swatch bg-amber"></i>人工审批</span>
+                  <span class="mono tabular text-amber" id="dist-manual">0% (0)</span>
                 </div>
               </div>
             </div>
 
-            <div class="guard-grid mono">
-              <div class="guard-chip"><span>白名单</span><strong class="text-cyan" id="guard-actions">7 动作</strong></div>
-              <div class="guard-chip"><span>有状态库</span><strong class="text-amber">强制 L3</strong></div>
-              <div class="guard-chip"><span>冷却窗</span><strong id="guard-cooldown">30s</strong></div>
-              <div class="guard-chip"><span>熔断器</span><strong id="guard-cb">3次/15m</strong></div>
+            <div class="guard-grid">
+              <div class="guard-chip"><span>安全机制</span><strong class="text-cyan">仅限预设动作</strong></div>
+              <div class="guard-chip"><span>防误操作</span><strong class="text-amber">失败自动熔断</strong></div>
             </div>
           </div>
         </div>
       </div>
 
-      <!-- ==================== CENTER COLUMN ==================== -->
+      <!-- ==================== 中栏：服务闭环架构 + AI 诊断审批台 ==================== -->
       <div class="col-stack">
-        <!-- C1: SYMMETRICAL 2x3 DYNAMIC PRODUCTION TOPOLOGY -->
         <div class="hud-panel">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span><span id="topo-panel-title">生产架构与 AI 自愈闭环拓扑</span></div>
-            <span id="topo-state-label" class="hd-meta mono text-green">● 全链路健康运行</span>
+            <div class="panel-hd-title"><span class="hd-bar"></span><span id="topo-panel-title">服务状态与智能处理闭环</span></div>
+            <span id="topo-state-label" class="hd-meta text-green">● 全部服务正常</span>
           </div>
           <div class="panel-body topo-wrap">
-            <svg viewBox="0 0 720 194" class="topo-svg" aria-label="生产服务与AegisOps实时闭环拓扑">
+            <svg viewBox="0 0 720 194" class="topo-svg" aria-label="业务服务与智能处理流程图">
               <defs>
                 <filter id="glow" x="-20%" y="-20%" width="140%" height="140%">
                   <feGaussianBlur stdDeviation="2.2" result="blur" />
@@ -203,7 +192,7 @@
                 </filter>
               </defs>
 
-              <!-- Symmetrical Flow Paths -->
+              <!-- 闭环连线 -->
               <line id="link-12" x1="196" y1="44" x2="270" y2="44" stroke="#10b981" stroke-width="2" class="flow-line" />
               <line id="link-23" x1="450" y1="44" x2="524" y2="44" stroke="#10b981" stroke-width="2" class="flow-line" />
               <line id="link-36" x1="614" y1="77" x2="614" y2="117" stroke="#38bdf8" stroke-width="2" class="flow-line" />
@@ -211,23 +200,23 @@
               <line id="link-54" x1="270" y1="150" x2="196" y2="150" stroke="#10b981" stroke-width="2" class="flow-line" />
               <path id="link-42" d="M 106 117 L 106 97 L 360 97 L 360 77" fill="none" stroke="#10b981" stroke-width="2" class="flow-line" />
 
-              <!-- Edge Labels -->
-              <text x="233" y="36" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">/api/</text>
-              <text x="487" y="36" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">JDBC</text>
-              <text x="656" y="101" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">File-SD</text>
-              <text x="487" y="142" text-anchor="middle" fill="#94a3b8" font-size="11" font-family="monospace">RCA</text>
-              <text id="label-guard-edge" x="233" y="142" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">策略就绪</text>
-              <text id="label-heal-edge" x="233" y="91" text-anchor="middle" fill="#6ee7b7" font-size="11" font-family="monospace">Docker 受控自愈与业务验活</text>
+              <!-- 连线中文标签 -->
+              <text x="233" y="36" text-anchor="middle" fill="#94a3b8" font-size="11">接口调用</text>
+              <text x="487" y="36" text-anchor="middle" fill="#94a3b8" font-size="11">数据读写</text>
+              <text x="656" y="101" text-anchor="middle" fill="#94a3b8" font-size="11">实时探活</text>
+              <text x="487" y="142" text-anchor="middle" fill="#94a3b8" font-size="11">诊断方案</text>
+              <text id="label-guard-edge" x="233" y="142" text-anchor="middle" fill="#6ee7b7" font-size="11">审批放行</text>
+              <text id="label-heal-edge" x="233" y="91" text-anchor="middle" fill="#6ee7b7" font-size="11">执行恢复并自动验活</text>
 
-              <!-- TOP ROW: 3 DYNAMIC PRODUCTION TIERS FROM CMDB -->
+              <!-- 上排：3 个核心接入服务 -->
               <g transform="translate(16,11)">
                 <rect id="node-web-pulse" width="180" height="66" rx="6" fill="none" stroke="#10b981" stroke-width="1.4" opacity="0" />
                 <rect id="node-web-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.5" />
                 <circle id="node-web-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
                 <text id="node-web-name" x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">minishop-web</text>
-                <text id="node-web-port" x="167" y="21" text-anchor="end" fill="#64748b" font-size="11" font-family="monospace">:80</text>
-                <text id="node-web-sub" x="14" y="40" fill="#94a3b8" font-size="11.5">Vue3 + Nginx 商城前端</text>
-                <text id="node-web-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">HTTP 200 · 就绪</text>
+                <text id="node-web-sub" x="14" y="40" fill="#94a3b8" font-size="11.5">商城前端</text>
+                <text id="node-web-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">正常 · --ms</text>
+                <text id="node-web-role" x="168" y="56" text-anchor="end" fill="#6ee7b7" font-size="10.5">AI 自动</text>
               </g>
 
               <g transform="translate(270,11)">
@@ -235,9 +224,9 @@
                 <rect id="node-app-box" width="180" height="66" rx="6" fill="#13192c" stroke="#10b981" stroke-width="1.8" filter="url(#glow)" />
                 <circle id="node-app-dot" cx="14" cy="18" r="4" fill="#10b981" />
                 <text id="node-app-name" x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">minishop-backend</text>
-                <text id="node-app-port" x="167" y="21" text-anchor="end" fill="#64748b" font-size="10.5" font-family="monospace">:8080</text>
-                <text id="node-app-sub" x="14" y="40" fill="#94a3b8" font-size="11.5">Spring Boot 3 + Java 21</text>
-                <text id="node-app-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">code=200 · 正常</text>
+                <text id="node-app-sub" x="14" y="40" fill="#94a3b8" font-size="11.5">商城后端</text>
+                <text id="node-app-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">正常 · --ms</text>
+                <text id="node-app-role" x="168" y="56" text-anchor="end" fill="#6ee7b7" font-size="10.5">AI 自动</text>
               </g>
 
               <g transform="translate(524,11)">
@@ -245,84 +234,77 @@
                 <rect id="node-db-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.5" />
                 <circle id="node-db-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
                 <text id="node-db-name" x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">minishop-mysql</text>
-                <text id="node-db-port" x="167" y="21" text-anchor="end" fill="#f59e0b" font-size="10.5" font-family="monospace">L3 DB</text>
-                <text id="node-db-sub" x="14" y="40" fill="#94a3b8" font-size="11.5">MySQL 8.0 (shop 库)</text>
-                <text id="node-db-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">TCP :3306 OPEN</text>
+                <text id="node-db-sub" x="14" y="40" fill="#94a3b8" font-size="11.5">核心数据库</text>
+                <text id="node-db-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">正常 · --ms</text>
+                <text id="node-db-role" x="168" y="56" text-anchor="end" fill="#fcd34d" font-size="10.5">人工审批</text>
               </g>
 
-              <!-- BOTTOM ROW: AEGISOPS CONTROL PLANE -->
+              <!-- 下排：通俗 3 步闭环 -->
               <g transform="translate(16,117)">
                 <rect id="node-rem-box" width="180" height="66" rx="6" fill="#0b1529" stroke="#10b981" stroke-width="1.4" />
                 <circle id="node-rem-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">自愈执行与验证</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">Docker 启停 → 业务校验</text>
-                <text id="node-rem-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">就绪待命</text>
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="600">执行修复与验活</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">重启恢复后自动检查</text>
+                <text id="node-rem-stat" x="14" y="56" fill="#6ee7b7" font-size="11">服务健康 · 待命中</text>
               </g>
 
               <g transform="translate(270,117)">
                 <rect id="node-guard-box" width="180" height="66" rx="6" fill="#0e1a33" stroke="#38bdf8" stroke-width="1.6" />
                 <circle id="node-guard-dot" cx="14" cy="18" r="3.5" fill="#10b981" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">PolicyGuard 护栏</text>
-                <text x="14" y="40" fill="#94a3b8" font-size="11.5">CMDB 白名单 · DB 强L3</text>
-                <text id="node-guard-stat" x="14" y="56" fill="#6ee7b7" font-size="11" font-family="monospace">确定性安全拦截开启</text>
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">审批判定</text>
+                <text x="14" y="40" fill="#94a3b8" font-size="11.5">AI 自动审批 / 人工审批</text>
+                <text id="node-guard-stat" x="14" y="56" fill="#6ee7b7" font-size="11">安全白名单保护中</text>
               </g>
 
               <g transform="translate(524,117)">
                 <rect width="180" height="66" rx="6" fill="#0e1a33" stroke="#38bdf8" stroke-width="1.6" filter="url(#glow)" />
                 <circle cx="14" cy="18" r="3.5" fill="#38bdf8" />
-                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">Prom + AI 中枢</text>
-                <text id="node-prom-stat" x="14" y="40" fill="#94a3b8" font-size="11.5">File-SD 5s · 通用规则</text>
-                <text id="node-ai-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">5 只读探针就绪</text>
+                <text x="25" y="22" fill="#f8fafc" font-size="12.5" font-weight="700">监测与 AI 诊断</text>
+                <text id="node-prom-stat" x="14" y="40" fill="#94a3b8" font-size="11.5">探针实时监测中</text>
+                <text id="node-ai-stat" x="14" y="56" fill="#7dd3fc" font-size="11" font-family="monospace">AI 引擎就绪</text>
               </g>
             </svg>
           </div>
         </div>
 
-        <!-- C2: AI INCIDENT COMMAND & APPROVAL CONSOLE -->
         <div class="hud-panel flex-1">
           <div class="panel-hd">
             <div class="panel-hd-title">
               <span class="hd-bar"></span>
-              <span id="cmd-inc-header">AI 根因指挥台</span>
+              <span id="cmd-inc-header">AI 诊断与审批台</span>
             </div>
             <div class="cmd-tabs">
-              <button class="cmd-tab active" data-ctab="rca">根因与审批</button>
-              <button class="cmd-tab" data-ctab="trace" id="tab-trace-btn">ReAct 工具链</button>
-              <button class="cmd-tab" data-ctab="pm">复盘报告</button>
+              <button class="cmd-tab active" data-ctab="rca">诊断与审批</button>
+              <button class="cmd-tab" data-ctab="trace" id="tab-trace-btn">排查步骤</button>
+              <button class="cmd-tab" data-ctab="pm">复盘总结</button>
             </div>
           </div>
           <div id="cmd-console-body" class="panel-body flex-col-between cmd-body"></div>
         </div>
       </div>
 
-      <!-- ==================== RIGHT COLUMN ==================== -->
+      <!-- ==================== 右栏：事件列表 + 已接入服务 + 操作日志 ==================== -->
       <div class="col-stack">
-        <!-- R1: Live Incident Stream -->
         <div class="hud-panel">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>实时事件态势流</div>
-            <span class="hd-meta mono" id="feed-count">0 条事件</span>
+            <div class="panel-hd-title"><span class="hd-bar"></span>告警与事件列表</div>
+            <span class="hd-meta mono" id="feed-count">0 条</span>
           </div>
           <div id="live-feed" class="feed-list"></div>
         </div>
 
-        <!-- R2: PRODUCTION CMDB MANAGED SERVICES PANEL (REPLACES CHAOS MATRIX) -->
         <div class="hud-panel">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>CMDB 纳管服务状态</div>
-            <div style="display:flex;gap:5px;align-items:center;">
-              <button id="btn-discover-inline" class="mini-link mono" title="扫描带 aegis.enable=true 标签的 Docker 容器">自动发现</button>
-              <button id="btn-add-inline" class="mini-link mini-link-accent mono">+ 接入</button>
-            </div>
+            <div class="panel-hd-title"><span class="hd-bar"></span>已接入服务</div>
+            <button id="btn-add-inline" class="mini-link mini-link-accent">+ 接入服务</button>
           </div>
           <div id="cmdb-service-list" class="panel-body svc-list mono"></div>
         </div>
 
-        <!-- R3: LIVE AUDIT STREAM -->
         <div class="hud-panel flex-1">
           <div class="panel-hd">
-            <div class="panel-hd-title"><span class="hd-bar"></span>实时安全审计流水</div>
-            <span class="hd-meta mono">不可篡改</span>
+            <div class="panel-hd-title"><span class="hd-bar"></span>最近操作日志</div>
+            <span class="hd-meta">全程留痕</span>
           </div>
           <div id="mini-audit" class="panel-body audit-mini mono"></div>
         </div>
@@ -330,13 +312,13 @@
     </section>
   </div>
 
-  <!-- Overlay Modal: Service Onboarding / Runbook KB / Full Audit -->
+  <!-- 弹窗：接入服务 / 知识库 / 全部操作日志 -->
   <div id="modal-backdrop" class="modal-backdrop hidden">
     <div class="hud-panel modal-box">
       <div class="panel-hd">
         <div class="panel-hd-title"><span class="hd-bar"></span><span id="modal-title">详情</span></div>
         <div class="modal-actions">
-          <input id="modal-search" type="text" placeholder="关键字过滤..." class="modal-input hidden" />
+          <input id="modal-search" type="text" placeholder="搜索关键字..." class="modal-input hidden" />
           <button id="btn-close-modal" class="noc-btn">关闭</button>
         </div>
       </div>
@@ -344,9 +326,9 @@
     </div>
   </div>
 
-  <!-- Toast -->
-  <div id="noc-toast" class="noc-toast hidden mono"></div>
+  <!-- 底部消息提示 -->
+  <div id="noc-toast" class="noc-toast hidden"></div>
 
-  <script src="/static/app.js?v=4.1"></script>
+  <script src="/static/app.js?v=5.1"></script>
 </body>
 </html>

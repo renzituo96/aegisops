@@ -1,11 +1,8 @@
-"""Configuration-Driven Lightweight CMDB with Prometheus File-SD Sync & Docker Label Auto-Discovery.
+"""轻量级服务注册中心：负责维护 infra/services.yaml、同步 Prometheus File-SD 与自动生成基线 SOP。
 
-Zero-Script Onboarding Channels:
-1. Web Console Service Management API (POST /api/v1/services, DELETE /api/v1/services/{name})
-2. Docker Label Auto-Discovery (containers with label `aegis.enable=true`)
-
-Every change atomically updates infra/services.yaml, writes Prometheus file_sd_configs JSON
-(auto-reloaded by Prometheus within 5s without restart), and ensures a default Runbook SOP.
+仅保留两种清晰的审批角色：
+  - auto   : AI 自动审批（普通前端/后端服务，AI 诊断后自动修复并验证）
+  - manual : 人工审批（数据库/缓存等核心组件，AI 诊断后挂起等待人工点击批准）
 """
 
 from __future__ import annotations
@@ -23,8 +20,23 @@ import yaml
 
 from app.config import Settings, get_settings
 
-VALID_ROLES = {"gateway", "stateless_app", "stateful_db"}
+VALID_ROLES = {"auto", "manual"}
+LEGACY_ROLE_MAP = {
+    "auto": "auto",
+    "gateway": "auto",
+    "stateless_app": "auto",
+    "manual": "manual",
+    "stateful_db": "manual",
+}
 SAFE_NAME_RE = re.compile(r"^[a-zA-Z0-9][a-zA-Z0-9._-]{0,62}$")
+
+
+def normalize_role(role: str | None) -> str:
+    """Normalize role string into binary 'auto' (AI 自动审批) or 'manual' (人工审批)."""
+    key = (role or "auto").strip().lower()
+    if key not in LEGACY_ROLE_MAP:
+        raise ValueError(f"不支持的审批角色 '{role}'，仅支持: auto（AI 自动审批）或 manual（人工审批）")
+    return LEGACY_ROLE_MAP[key]
 
 
 def _atomic_write_text(path: Path, content: str) -> None:
@@ -46,7 +58,7 @@ def _atomic_write_text(path: Path, content: str) -> None:
 
 
 class ServiceRegistry:
-    """Thread-safe declarative CMDB managing onboarded services, File-SD targets, and Runbooks."""
+    """Thread-safe declarative service registry syncing Prometheus File-SD and baseline SOPs."""
 
     def __init__(
         self,
@@ -68,14 +80,19 @@ class ServiceRegistry:
             if self.config_path.exists():
                 raw = yaml.safe_load(self.config_path.read_text(encoding="utf-8")) or {}
                 if isinstance(raw, dict):
+                    for svc in raw.get("services", []) or []:
+                        if isinstance(svc, dict):
+                            svc["role"] = LEGACY_ROLE_MAP.get(
+                                str(svc.get("role", "auto")).strip().lower(), "auto"
+                            )
                     self._data = raw
                     return self._data
             self._data = {
                 "project": {
                     "name": "AegisOps",
-                    "display_name": "生产运维纳管平台",
+                    "display_name": "智能运维平台",
                     "entry_port": 80,
-                    "entry_label": "打开业务前台",
+                    "entry_label": "打开商城",
                 },
                 "services": [],
                 "platform_containers": [
@@ -90,7 +107,8 @@ class ServiceRegistry:
     def _persist(self) -> None:
         header = (
             "# ==============================================================================\n"
-            "# AegisOps 轻量级 CMDB 业务接入清单（由 Web 控制台与 Docker Label 自动维护）\n"
+            "# AegisOps 业务服务清单（由 Web 控制台「+ 接入服务」自动维护）\n"
+            "# 角色说明：auto = AI 自动审批 | manual = 人工审批\n"
             "# ==============================================================================\n\n"
         )
         dumped = yaml.safe_dump(self._data, allow_unicode=True, sort_keys=False)
@@ -121,18 +139,32 @@ class ServiceRegistry:
                 return svc
         return None
 
-    def is_stateful_db(self, name_or_container: str) -> bool:
+    def requires_manual_approval(self, name_or_container: str) -> bool:
+        """Return True if the target service is configured as 'manual' (人工审批)."""
         svc = self.get_service(name_or_container)
-        if svc and str(svc.get("role", "")).lower() == "stateful_db":
-            return True
+        if svc:
+            return str(svc.get("role", "auto")).lower() in ("manual", "stateful_db")
         lower = (name_or_container or "").lower()
         return any(tag in lower for tag in ("mysql", "postgres", "redis", "mongo", "mariadb"))
 
+    def is_stateful_db(self, name_or_container: str) -> bool:
+        """Backward-compatible alias for requires_manual_approval."""
+        return self.requires_manual_approval(name_or_container)
+
     def primary_api_service(self) -> dict[str, Any] | None:
-        for svc in self.services:
-            if svc.get("role") == "stateless_app":
+        svcs = self.services
+        # Prefer auto-mode backend/API HTTP service (non-port-80 or keyword-checked)
+        for svc in svcs:
+            if (
+                svc.get("role") == "auto"
+                and svc.get("probe_type") == "http"
+                and (svc.get("port") != 80 or '"code":200' in str(svc.get("expect_keyword", "")))
+            ):
                 return svc
-        return self.services[0] if self.services else None
+        for svc in svcs:
+            if svc.get("role") == "auto" and svc.get("probe_type") == "http":
+                return svc
+        return svcs[0] if svcs else None
 
     def all_allowed_targets(self) -> list[str]:
         targets = set(self.settings.allowed_targets_list)
@@ -163,28 +195,24 @@ class ServiceRegistry:
         *,
         name: str,
         target: str,
-        role: str = "stateless_app",
+        role: str = "auto",
         container: str = "",
         subtitle: str = "",
         expect_keyword: str = "",
         upstream: str = "",
         project_name: str = "",
         mem_limit_mb: int = 256,
-        source: str = "web_ui",
         auto_runbook: bool = True,
     ) -> dict[str, Any]:
-        """Register or update a business service in CMDB, sync Prometheus File-SD, and create Runbook."""
+        """Register or update a business service, sync Prometheus File-SD, and create baseline SOP."""
         clean_name = name.strip()
         if not SAFE_NAME_RE.match(clean_name):
             raise ValueError("服务名仅支持字母、数字及 ._- 字符（1~63位）")
 
-        clean_role = role.strip().lower()
-        if clean_role not in VALID_ROLES:
-            raise ValueError(f"不支持的服务角色 '{role}'，可选值: gateway | stateless_app | stateful_db")
-
+        clean_role = normalize_role(role)
         clean_target = target.strip()
         if not clean_target:
-            raise ValueError("探测地址不能为空（例如 http://pay-service:8090/health 或 pay-redis:6379）")
+            raise ValueError("探测地址不能为空（例如 http://order-api:8080/health 或 order-mysql:3306）")
 
         if clean_target.startswith(("http://", "https://")):
             parsed = urlparse(clean_target)
@@ -196,7 +224,7 @@ class ServiceRegistry:
             health_url = clean_target
         else:
             if ":" not in clean_target:
-                raise ValueError(f"TCP 探测地址需包含端口，例如 host:port，当前: {clean_target}")
+                raise ValueError(f"TCP 地址需包含端口，例如 host:port，当前: {clean_target}")
             host_part, port_str = clean_target.rsplit(":", 1)
             try:
                 port = int(port_str)
@@ -209,14 +237,10 @@ class ServiceRegistry:
         clean_container = (container or clean_name).strip()
         allowed_actions = (
             ["restart_database", "observe_only"]
-            if clean_role == "stateful_db"
+            if clean_role == "manual"
             else ["restart_service", "observe_only"]
         )
-        default_subtitle = {
-            "gateway": "前端 / 网关代理",
-            "stateless_app": "无状态业务服务",
-            "stateful_db": "有状态数据库/缓存 (L3)",
-        }[clean_role]
+        default_subtitle = "核心服务（人工审批）" if clean_role == "manual" else "业务服务（AI 自动）"
 
         record: dict[str, Any] = {
             "name": clean_name,
@@ -229,7 +253,6 @@ class ServiceRegistry:
             "mem_limit_mb": max(32, int(mem_limit_mb)),
             "upstream": upstream.strip(),
             "project": project_name.strip() or self.project.get("name", "Production"),
-            "source": source,
             "allowed_actions": allowed_actions,
         }
         if probe_type == "http":
@@ -259,13 +282,13 @@ class ServiceRegistry:
         return {"service": record, "updated": replaced, "sd_sync": sd_summary}
 
     def remove_service(self, name: str) -> dict[str, Any]:
-        """Remove an onboarded service from CMDB and Prometheus File-SD."""
+        """Remove an onboarded service and sync Prometheus File-SD."""
         target = name.strip().lower()
         with self._lock:
             services = list(self._data.get("services", []))
             kept = [s for s in services if str(s.get("name", "")).lower() != target]
             if len(kept) == len(services):
-                raise KeyError(f"未在 CMDB 中找到服务 '{name}'")
+                raise KeyError(f"未找到服务 '{name}'")
             self._data["services"] = kept
             self._persist()
             sd_summary = self.sync_prometheus_sd()
@@ -280,7 +303,7 @@ class ServiceRegistry:
         return {"removed": name, "sd_sync": sd_summary}
 
     def sync_prometheus_sd(self) -> dict[str, int]:
-        """Atomically render Prometheus file_sd_configs JSON files (auto-picked up every 5s)."""
+        """Atomically render Prometheus file_sd_configs JSON files (auto-reloaded every 5s)."""
         with self._lock:
             http_2xx: list[dict[str, Any]] = []
             http_api: list[dict[str, Any]] = []
@@ -289,7 +312,7 @@ class ServiceRegistry:
 
             for svc in self._data.get("services", []):
                 name = str(svc.get("name", ""))
-                role = str(svc.get("role", "stateless_app"))
+                role = LEGACY_ROLE_MAP.get(str(svc.get("role", "auto")).lower(), "auto")
                 proj = str(svc.get("project") or default_proj)
                 labels = {"service": name, "project": proj, "role": role}
                 probe_type = str(svc.get("probe_type", "http"))
@@ -333,82 +356,43 @@ class ServiceRegistry:
                 try:
                     data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
                     if str(data.get("service", "")).lower() == svc_name.lower():
-                        return None  # Handcrafted or existing SOP already present
+                        return None
                 except Exception:
                     continue
 
         safe_slug = re.sub(r"[^a-zA-Z0-9_-]", "_", svc_name).lower()
         rb_path = self.knowledge_dir / f"rb_auto_{safe_slug}.yaml"
-        is_db = str(svc.get("role")) == "stateful_db"
-        risk = "L3" if is_db else "L2"
-        action = "restart_database" if is_db else "restart_service"
-        alerts = ["DatabaseDown"] if is_db else ["ServiceDown", "ServiceLatencyHigh"]
+        is_manual = str(svc.get("role")) == "manual"
+        risk = "L3" if is_manual else "L2"
+        action = "restart_database" if is_manual else "restart_service"
+        alerts = ["DatabaseDown"] if is_manual else ["ServiceDown", "ServiceLatencyHigh"]
 
         rb_doc = {
             "id": f"rb-auto-{safe_slug}",
-            "title": f"{svc_name} {'有状态数据库 L3 人工审批' if is_db else '自动恢复'} SOP",
+            "title": f"{svc_name} {'人工审批恢复' if is_manual else 'AI 自动恢复'}方案",
             "alert_names": alerts,
             "service": svc_name,
             "risk_level": risk,
             "remediation_action_id": action,
-            "keywords": [svc_name, str(svc.get("subtitle", "")), str(svc.get("role", ""))],
+            "keywords": [svc_name, str(svc.get("subtitle", "")), "人工审批" if is_manual else "AI自动"],
             "symptoms": [f"probe_success{{service='{svc_name}'}} == 0"],
             "diagnostic_steps": [
-                f"调用 check_service_health 核查 {svc_name} 容器与探针状态",
-                f"调用 fetch_service_logs 读取 {svc_name} 最近运行与错误日志",
+                f"检查 {svc_name} 容器运行状态与端口/接口连通性",
+                f"查看 {svc_name} 最近错误日志定位异常原因",
             ],
             "verification_check": (
-                f"审批后拉起 {svc_name} 并验证 TCP 端口及下游业务读写正常。"
-                if is_db
-                else f"重启/拉起 {svc_name} 后验证探测接口恢复 200。"
+                f"人工批准后拉起 {svc_name}，并验证端口及依赖业务恢复正常。"
+                if is_manual
+                else f"重启/拉起 {svc_name} 后验证访问恢复正常。"
             ),
             "sop_markdown": (
-                f"### 自动生成标准处置 SOP ({risk})\n"
-                f"1. 核查 `{svc_name}` 容器状态、错误日志及上下游依赖健康度。\n"
-                f"2. {'有状态数据层组件强制走 L3 人工审批后再执行 `restart_database`。' if is_db else '确认无状态业务故障后执行 `restart_service` 并自动验活。'}\n"
+                f"### 标准处置方案（{'人工审批' if is_manual else 'AI 自动审批'}）\n"
+                f"1. 核查 `{svc_name}` 容器状态、最近日志及上下游依赖。\n"
+                f"2. {'该服务已配置为「人工审批」，必须等管理员批准后再执行恢复操作。' if is_manual else '确认故障后由 AI 自动执行重启并验证接口恢复正常。'}\n"
             ),
         }
         _atomic_write_text(rb_path, yaml.safe_dump(rb_doc, allow_unicode=True, sort_keys=False))
         return rb_path
-
-    def discover_docker_labeled_services(self) -> list[str]:
-        """Auto-discover running Docker containers carrying label `aegis.enable=true`."""
-        if self.settings.aegis_runtime_mode != "docker":
-            return []
-        discovered: list[str] = []
-        try:
-            import docker
-
-            client = docker.from_env()
-            containers = client.containers.list(filters={"label": "aegis.enable=true"})
-            for c in containers:
-                labels = c.labels or {}
-                svc_name = str(labels.get("aegis.name") or c.name).strip()
-                if self.get_service(svc_name) is not None:
-                    continue
-                target = str(labels.get("aegis.health") or "").strip()
-                if not target:
-                    continue
-                role = str(labels.get("aegis.role") or "").strip().lower()
-                if role not in VALID_ROLES:
-                    role = "stateful_db" if self.is_stateful_db(svc_name) else "stateless_app"
-                self.upsert_service(
-                    name=svc_name,
-                    target=target,
-                    role=role,
-                    container=c.name,
-                    subtitle=str(labels.get("aegis.subtitle") or ""),
-                    expect_keyword=str(labels.get("aegis.keyword") or ""),
-                    upstream=str(labels.get("aegis.upstream") or ""),
-                    project_name=str(labels.get("aegis.project") or "AutoDiscovered"),
-                    mem_limit_mb=int(labels.get("aegis.mem_limit_mb") or 256),
-                    source="docker_label",
-                    auto_runbook=True,
-                )
-                discovered.append(svc_name)
-        except Exception:
-            return []
-        return discovered
 
     def to_dict(self) -> dict[str, Any]:
         with self._lock:

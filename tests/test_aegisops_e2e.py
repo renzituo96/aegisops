@@ -136,7 +136,7 @@ def test_policy_guard_security_invariants(tmp_path: Path) -> None:
     assert d_override.require_approval is True
     assert d_override.overridden_from_llm is True
 
-    # 3b) CMDB Stateful DB Override: even restart_service targeting minishop-mysql MUST become L3!
+    # 3b) Manual-approval service override: even restart_service targeting minishop-mysql MUST wait for approval!
     reg = ServiceRegistry(settings=settings)
     guard_cmdb = PolicyGuard(db=db, settings=settings, registry=reg)
     d_db = guard_cmdb.evaluate(
@@ -146,7 +146,7 @@ def test_policy_guard_security_invariants(tmp_path: Path) -> None:
     assert d_db.effective_risk_level == RiskLevel.L3
     assert d_db.require_approval is True
     assert d_db.overridden_from_llm is True
-    assert "stateful_db" in d_db.reason
+    assert "人工审批" in d_db.reason
 
     # 4) Circuit breaker trips after repeated failures
     inc = db.create_incident(
@@ -306,15 +306,16 @@ def test_e2e_alert_storm_noise_reduction_and_dashboard(live_env) -> None:
     prom_text = client.get("/metrics").text
     assert "aegisops_noise_reduction_percent" in prom_text
 
-    # Verify production UI has NO chaos demo controls and exposes zero-script onboarding
+    # Verify simplified production UI has NO chaos/auto-discover controls and exposes 2-role onboarding
     html = client.get("/").text
     assert "故障演练矩阵" not in html
-    assert "CMDB 纳管服务状态" in html
-    assert "接入服务" in html
+    assert "自动发现" not in html
+    assert "已接入服务" in html
+    assert "+ 接入服务" in html
 
 
 def test_zero_script_service_onboarding_and_file_sd(live_env, tmp_path: Path) -> None:
-    """Verify Web API onboarding updates CMDB, Prometheus File-SD JSON, Runbook, and PolicyGuard L3."""
+    """Verify Web API onboarding updates services.yaml, Prometheus File-SD JSON, SOP, and manual approval guard."""
     import json
 
     client: TestClient = live_env["client"]
@@ -331,53 +332,58 @@ def test_zero_script_service_onboarding_and_file_sd(live_env, tmp_path: Path) ->
     )
     set_service_registry(temp_reg)
     try:
-        # 1) Onboard a stateless HTTP service
+        # Confirm deprecated Docker Label auto-discovery endpoint is removed
+        assert client.post("/api/v1/services/discover").status_code in (404, 405)
+
+        # 1) Onboard an AI-auto HTTP service
         r1 = client.post(
             "/api/v1/services",
             json={
                 "name": "pay-service",
                 "target": "http://pay-service:8090/health",
-                "role": "stateless_app",
-                "subtitle": "支付核心微服务",
+                "role": "auto",
+                "subtitle": "支付核心服务",
                 "expect_keyword": '"code":200',
             },
         )
         assert r1.status_code == 200
         body1 = r1.json()
         assert body1["ok"] is True
+        assert body1["service"]["role"] == "auto"
         assert body1["sd_sync"]["http_api"] == 1
 
-        # 2) Onboard a stateful TCP database
+        # 2) Onboard a manual-approval TCP database
         r2 = client.post(
             "/api/v1/services",
             json={
                 "name": "pay-redis",
                 "target": "pay-redis:6379",
-                "role": "stateful_db",
+                "role": "manual",
                 "subtitle": "支付缓存",
             },
         )
         assert r2.status_code == 200
+        assert r2.json()["service"]["role"] == "manual"
         assert r2.json()["sd_sync"]["tcp"] == 1
 
-        # 3) Verify Prometheus File-SD JSON files written atomically with role labels
+        # 3) Verify Prometheus File-SD JSON files written atomically with binary auto/manual labels
         api_sd = json.loads((sd_dir / "sd_http_api.json").read_text(encoding="utf-8"))
         tcp_sd = json.loads((sd_dir / "sd_tcp.json").read_text(encoding="utf-8"))
         assert api_sd[0]["targets"] == ["http://pay-service:8090/health"]
-        assert api_sd[0]["labels"]["role"] == "stateless_app"
+        assert api_sd[0]["labels"]["role"] == "auto"
         assert tcp_sd[0]["targets"] == ["pay-redis:6379"]
-        assert tcp_sd[0]["labels"]["role"] == "stateful_db"
+        assert tcp_sd[0]["labels"]["role"] == "manual"
 
         # 4) Verify default baseline Runbooks auto-created
         assert (kb_dir / "rb_auto_pay-service.yaml").exists()
         assert (kb_dir / "rb_auto_pay-redis.yaml").exists()
 
-        # 5) Verify PolicyGuard immediately enforces L3 on newly onboarded stateful_db
+        # 5) Verify PolicyGuard immediately enforces manual approval on role='manual' and allows auto on role='auto'
         guard = PolicyGuard(db=live_env["db"], settings=get_settings(), registry=temp_reg)
         d_app = guard.evaluate(
             action_id="restart_service", target="pay-service", llm_risk_level=RiskLevel.L2
         )
-        assert d_app.allowed and d_app.effective_risk_level == RiskLevel.L2
+        assert d_app.allowed and d_app.require_approval is False
         d_db = guard.evaluate(
             action_id="restart_service", target="pay-redis", llm_risk_level=RiskLevel.L2
         )

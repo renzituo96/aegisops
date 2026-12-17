@@ -1,40 +1,40 @@
 groups:
-  - name: aegisops-universal-production-alerts
+  - name: aegisops-production-alerts
     rules:
-      # 通用规则 1：任意已接入的网关或无状态应用不可用（自动覆盖所有新接入业务）
+      # 规则 1：AI 自动审批角色（role=auto）服务不可用
       - alert: ServiceDown
-        expr: probe_success{role=~"gateway|stateless_app"} == 0
+        expr: probe_success{role="auto"} == 0
         for: 5s
         labels:
           severity: critical
           category: availability
         annotations:
-          summary: "业务服务 {{ $labels.service }} 不可用 (探活失败)"
-          description: "黑盒探针检测到 {{ $labels.service }} ({{ $labels.instance }}) 连续 5 秒探测失败，可能容器退出、OOM 或接口异常。"
+          summary: "服务 {{ $labels.service }} 不可用 (探活失败)"
+          description: "探针检测到 {{ $labels.service }} ({{ $labels.instance }}) 连续 5 秒无响应，已交由 AI 自动诊断并恢复。"
 
-      # 通用规则 2：任意已接入的有状态数据库/缓存不可达（自动触发 L3 高危审批拦截）
+      # 规则 2：人工审批角色（role=manual）核心组件不可达
       - alert: DatabaseDown
-        expr: probe_success{role="stateful_db"} == 0
+        expr: probe_success{role="manual"} == 0
         for: 5s
         labels:
           severity: critical
           category: database
         annotations:
-          summary: "有状态数据库/缓存 {{ $labels.service }} 端口不可达"
-          description: "检测到有状态数据层组件 {{ $labels.service }} ({{ $labels.instance }}) 中断，涉及核心数据安全，必须走 L3 人工审批恢复。"
+          summary: "核心服务 {{ $labels.service }} 不可达（需人工审批）"
+          description: "检测到人工审批保护服务 {{ $labels.service }} ({{ $labels.instance }}) 中断，AI 诊断完成后将挂起等待人工批准恢复。"
 
-      # 通用规则 3：任意无状态业务接口响应过慢 (>2s)
+      # 规则 3：AI 自动审批服务接口响应过慢 (>2s)
       - alert: ServiceLatencyHigh
-        expr: probe_duration_seconds{role="stateless_app"} > 2.0 and probe_success{role="stateless_app"} == 1
+        expr: probe_duration_seconds{role="auto"} > 2.0 and probe_success{role="auto"} == 1
         for: 10s
         labels:
           severity: warning
           category: latency
         annotations:
-          summary: "业务接口 {{ $labels.service }} 响应延迟过高 (>2s)"
-          description: "接口 {{ $labels.instance }} 探测耗时达到 {{ $value }}s，可能存在慢查询、GC 或连接池阻塞。"
+          summary: "服务 {{ $labels.service }} 响应偏慢 (>2s)"
+          description: "接口 {{ $labels.instance }} 响应耗时达到 {{ $value }}s，可能存在慢查询或连接池阻塞。"
 
-      # 通用规则 4：受控日志目录磁盘水位告警
+      # 规则 4：受控日志目录空间占用告警
       - alert: ControlledLogDiskHigh
         expr: aegisops_safe_log_disk_mb > 30
         for: 5s
@@ -43,5 +43,5 @@ groups:
           service: minishop-backend
           category: storage
         annotations:
-          summary: "宿主机受控日志目录空间占用过高 (>30MB 阈值)"
-          description: "受控日志目录占用达到 {{ $value }}MB，存在过期日志堆积打满磁盘风险。"
+          summary: "日志目录空间占用过高 (>30MB)"
+          description: "受控日志目录占用达到 {{ $value }}MB，AI 将自动核验并安全清理过期日志。"

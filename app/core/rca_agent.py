@@ -25,18 +25,18 @@ SYSTEM_PROMPT = f"""你是 AegisOps 平台的资深 SRE 智能根因分析专家
 1. 你必须先调用至少 2 个只读诊断工具核实实时指标/日志/状态，禁止凭空臆断；为了缩短 MTTD 诊断耗时，推荐在第一轮直接并行调用多个相关只读工具（例如同时调用 check_service_health、query_prometheus_metrics、fetch_service_logs，若涉及磁盘/发布可一并调用 inspect_disk_and_logs 或 get_recent_deployments）。
 2. 你严禁输出任何自由 Shell 命令；你只能从以下受控白名单动作中选择一个 `recommended_action`：
 {ALLOWED_ACTIONS_DOC}
-3. 若故障目标是有状态数据库（如 minishop-mysql，role=stateful_db），必须选择 `restart_database` 且风险等级标记为 `L3`（严禁自动静默重启数据库）。
+3. 若故障目标的审批角色为 `manual`（人工审批，如数据库 `minishop-mysql`），必须选择 `restart_database` 且风险等级标记为 `L3`（必须等待人工审批）。
 4. `action_params.target` 必须精确填写受故障影响的真实服务/容器名（例如 `minishop-backend`、`minishop-web`、`minishop-mysql` 或 `demo-app`）。
-5. 完成诊断后，请直接输出一个严格合法的 JSON 对象（不要附加额外解释），字段如下：
+5. 完成诊断后，请直接输出一个严格合法的 JSON 对象（不要附加额外解释），`evidence` 用简洁通俗的中文总结 2~3 条核心核查依据（不要直接粘贴冗长英文原始参数）：
 {{
-  "root_cause": "简洁准确的中文根因结论",
-  "evidence": ["基于工具返回的具体量化证据1", "证据2", "证据3"],
-  "impact": "对业务与用户的影响面评估",
+  "root_cause": "一句简洁直白的中文故障结论",
+  "evidence": ["通俗中文核查依据1（带关键数据）", "依据2", "依据3"],
+  "impact": "对业务与用户的实际影响",
   "confidence": 0.92,
   "recommended_action": "白名单动作ID之一",
   "action_params": {{"target": "真实服务名"}},
   "risk_level": "L1 | L2 | L3",
-  "reasoning_summary": "从告警现象 -> 证据关联 -> 根因定位 -> 推荐动作的简要推理链"
+  "reasoning_summary": "简明扼要的排查与处理建议"
 }}
 """
 
@@ -320,21 +320,21 @@ class RCAAgent:
                     trace,
                 )
 
-            if self.registry.is_stateful_db(service) or alertname in ("MiniShopMySQLDown", "DatabaseDown"):
+            if self.registry.requires_manual_approval(service) or alertname in ("MiniShopMySQLDown", "DatabaseDown"):
                 return (
                     RCAResult(
-                        root_cause=f"有状态数据库 {service} 不可达（容器状态={cstate.get('status')}，探针={health.get('probe_detail')}）",
+                        root_cause=f"人工审批服务 {service} 不可达（容器状态：{cstate.get('status')}）",
                         evidence=[
-                            f"容器状态：{cstate.get('name')} status={cstate.get('status')} exit_code={cstate.get('exit_code')}",
-                            f"端口探测：{health.get('probe_detail')}",
-                            f"最新日志：{last_log[:180]}",
+                            f"容器 {cstate.get('name')} 当前状态：{cstate.get('status')}（退出码 {cstate.get('exit_code')}）",
+                            f"端口探活结果：{health.get('probe_detail')}",
+                            f"最近日志：{last_log[:160]}",
                         ],
-                        impact="商城全部依赖数据库的下单、查询与鉴权接口将报错，属于 P0 核心数据层故障。",
+                        impact="依赖该核心服务的业务读写会报错，需人工确认后恢复。",
                         confidence=0.96,
                         recommended_action="restart_database",
                         action_params={"target": service},
                         risk_level=RiskLevel.L3,
-                        reasoning_summary="CMDB 标记为 stateful_db，严禁自动静默重启，交由 PolicyGuard 拦截进入 L3 人工审批。",
+                        reasoning_summary="该服务已设为「人工审批」，已暂停自动操作并交由管理员确认。",
                         engine=engine_label,
                     ),
                     trace,

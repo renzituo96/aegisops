@@ -240,7 +240,7 @@ class DiagnosticToolkit:
     async def _probe_cmdb_service(self, svc: dict[str, Any]) -> dict[str, Any]:
         name = str(svc["name"])
         container_name = str(svc.get("container") or name)
-        role = str(svc.get("role", "stateless_app"))
+        role = str(svc.get("role", "auto"))
         probe_type = str(svc.get("probe_type", "http"))
 
         cstate = await asyncio.to_thread(self._inspect_docker_container, container_name)
