@@ -12,7 +12,7 @@ rule_files:
   - /etc/prometheus/alert_rules.yml
 
 scrape_configs:
-  # 1. AegisOps 平台自身指标（含降噪率、MTTR、受控日志目录磁盘水位）
+  # 1. AegisOps 平台自身指标（降噪率、MTTR、受控日志目录磁盘水位）
   - job_name: "aegisops"
     metrics_path: /metrics
     static_configs:
@@ -21,18 +21,15 @@ scrape_configs:
           service: "aegisops"
           env: "prod"
 
-  # 2. MiniShop 前端商城首页黑盒探测（HTTP 200）
-  - job_name: "blackbox-minishop-web"
+  # 2. 动态服务发现：标准 HTTP 200 拨测（Web 界面或 Docker Label 新增业务 5 秒自动生效）
+  - job_name: "blackbox-http-sd"
     metrics_path: /probe
     params:
       module: [http_2xx]
-    static_configs:
-      - targets:
-          - http://minishop-web:80/
-        labels:
-          service: "minishop-web"
-          project: "minishop"
-          role: "gateway"
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/sd/sd_http_2xx.json
+        refresh_interval: 5s
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
@@ -41,18 +38,15 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  # 3. MiniShop Spring Boot 核心业务 API 拨测（HTTP 200 + 响应体校验 "code":200）
-  - job_name: "blackbox-minishop-backend"
+  # 3. 动态服务发现：带 JSON code=200 业务正文校验的 API 拨测
+  - job_name: "blackbox-api-sd"
     metrics_path: /probe
     params:
       module: [http_minishop_api]
-    static_configs:
-      - targets:
-          - http://minishop-backend:8080/api/categories/tree
-        labels:
-          service: "minishop-backend"
-          project: "minishop"
-          role: "stateless_app"
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/sd/sd_http_api.json
+        refresh_interval: 5s
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target
@@ -61,18 +55,15 @@ scrape_configs:
       - target_label: __address__
         replacement: blackbox:9115
 
-  # 4. MiniShop MySQL 8.0 数据库端口存活探测（TCP 3306）
-  - job_name: "blackbox-minishop-mysql"
+  # 4. 动态服务发现：有状态数据库 / 缓存 TCP 端口探测
+  - job_name: "blackbox-tcp-sd"
     metrics_path: /probe
     params:
       module: [tcp_connect]
-    static_configs:
-      - targets:
-          - minishop-mysql:3306
-        labels:
-          service: "minishop-mysql"
-          project: "minishop"
-          role: "stateful_db"
+    file_sd_configs:
+      - files:
+          - /etc/prometheus/sd/sd_tcp.json
+        refresh_interval: 5s
     relabel_configs:
       - source_labels: [__address__]
         target_label: __param_target

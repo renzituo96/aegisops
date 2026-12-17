@@ -320,7 +320,7 @@ class RCAAgent:
                     trace,
                 )
 
-            if self.registry.is_stateful_db(service) or alertname == "MiniShopMySQLDown":
+            if self.registry.is_stateful_db(service) or alertname in ("MiniShopMySQLDown", "DatabaseDown"):
                 return (
                     RCAResult(
                         root_cause=f"有状态数据库 {service} 不可达（容器状态={cstate.get('status')}，探针={health.get('probe_detail')}）",
@@ -340,7 +340,7 @@ class RCAAgent:
                     trace,
                 )
 
-            if not health.get("healthy") or alertname in ("MiniShopBackendDown", "MiniShopWebDown"):
+            if not health.get("healthy") or alertname in ("MiniShopBackendDown", "MiniShopWebDown", "ServiceDown", "ServiceLatencyHigh"):
                 return (
                     RCAResult(
                         root_cause=f"业务服务 {service} 探测失败（容器状态={cstate.get('status')}，{health.get('probe_detail')}）",

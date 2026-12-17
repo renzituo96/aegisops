@@ -1,6 +1,6 @@
 # ==============================================================================
-# AegisOps 企业级可观测与智能运维编排（通过共享网络 aegis-net 非侵入纳管外部业务）
-# 业务项目（如 /opt/minishop）独立运行并挂入 aegis-net，AegisOps 按 infra/services.yaml 纳管
+# AegisOps 企业级可观测与智能运维编排（Prometheus File-SD + Docker Label 自动发现）
+# 业务项目零侵入独立运行并挂入 aegis-net，支持 Web 界面一键接入与容器标签自动纳管
 # ==============================================================================
 
 services:
@@ -27,6 +27,7 @@ services:
     volumes:
       - ./infra/prometheus/prometheus.yml:/etc/prometheus/prometheus.yml:ro
       - ./infra/prometheus/alert_rules.yml:/etc/prometheus/alert_rules.yml:ro
+      - ./infra/prometheus/sd:/etc/prometheus/sd:ro
       - prom_data:/prometheus
     ports:
       - "9090:9090"
@@ -64,12 +65,15 @@ services:
       - PROMETHEUS_URL=http://prometheus:9090
       - SAFE_LOG_DIR=/var/log/aegis-target
       - AEGIS_DB_PATH=/workspace/data/aegisops.db
-      - SERVICES_CONFIG_PATH=/workspace/infra/services.yaml
+      - SERVICES_CONFIG=/workspace/infra/services.yaml
+      - PROM_SD_DIR=/workspace/infra/prometheus/sd
     volumes:
       - aegis_data:/workspace/data
       - sim_logs:/var/log/aegis-target
-      - ./infra/services.yaml:/workspace/infra/services.yaml:ro
-      # 受控容器诊断与白名单自愈（PolicyGuard + CMDB 强制限制目标与 L3 有状态库审批）
+      - ./infra/services.yaml:/workspace/infra/services.yaml
+      - ./infra/prometheus/sd:/workspace/infra/prometheus/sd
+      - ./knowledge:/workspace/knowledge
+      # 受控容器诊断、Docker Label 自动发现与白名单自愈
       - /var/run/docker.sock:/var/run/docker.sock
     ports:
       - "8000:8000"

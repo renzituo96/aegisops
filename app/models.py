@@ -118,6 +118,20 @@ class ChaosScenarioRequest(BaseModel):
     trigger_alert: bool = True
 
 
+class ServiceOnboardRequest(BaseModel):
+    """Zero-script Web UI request to onboard/update a production service into CMDB & File-SD."""
+
+    name: str
+    target: str
+    role: str = "stateless_app"
+    container: str = ""
+    subtitle: str = ""
+    expect_keyword: str = ""
+    upstream: str = ""
+    project_name: str = ""
+    mem_limit_mb: int = 256
+
+
 class DashboardMetrics(BaseModel):
     """Key SRE metrics displayed on the main console and usable on resumes."""
 

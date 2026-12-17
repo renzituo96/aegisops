@@ -19,6 +19,7 @@ from app.models import (
     AlertmanagerWebhookPayload,
     ApprovalDecisionRequest,
     ChaosScenarioRequest,
+    ServiceOnboardRequest,
 )
 
 router = APIRouter(prefix="/api/v1", tags=["AegisOps"])
@@ -162,37 +163,141 @@ async def list_knowledge() -> dict[str, Any]:
 
 
 # ------------------------------------------------------------------------------
+# Zero-Script Service Onboarding & CMDB Management API (Web UI + Docker Labels)
+# ------------------------------------------------------------------------------
+@router.get("/services")
+async def list_cmdb_services() -> dict[str, Any]:
+    """List all onboarded production services in CMDB with live health status."""
+    registry = get_service_registry()
+    snap = get_telemetry().snapshot()
+    health_map = snap.get("services_health", {})
+    items = []
+    for svc in registry.services:
+        item = dict(svc)
+        item["live_health"] = health_map.get(svc["name"])
+        items.append(item)
+    return {"project": registry.project, "count": len(items), "items": items}
+
+
+@router.post("/services")
+async def onboard_service(req: ServiceOnboardRequest) -> dict[str, Any]:
+    """Onboard or update a production service (auto-updates CMDB, Prometheus File-SD, and Runbook)."""
+    registry = get_service_registry()
+    try:
+        res = registry.upsert_service(
+            name=req.name,
+            target=req.target,
+            role=req.role,
+            container=req.container,
+            subtitle=req.subtitle,
+            expect_keyword=req.expect_keyword,
+            upstream=req.upstream,
+            project_name=req.project_name,
+            mem_limit_mb=req.mem_limit_mb,
+            source="web_ui",
+            auto_runbook=True,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
+    get_db().log_audit(
+        actor="sre-console",
+        event_type="service_onboarded",
+        risk_level="L3" if req.role == "stateful_db" else "L2",
+        detail={
+            "service": req.name,
+            "target": req.target,
+            "role": req.role,
+            "sd_sync": res["sd_sync"],
+        },
+    )
+    # Refresh health immediately and invalidate container cache for next cycle
+    collector = get_telemetry()
+    collector.invalidate_container_cache()
+    try:
+        await collector.sample_once(include_containers=False)
+    except Exception:
+        pass
+    return {"ok": True, **res}
+
+
+@router.delete("/services/{service_name}")
+async def remove_cmdb_service(service_name: str) -> dict[str, Any]:
+    """Offboard a service from CMDB and Prometheus File-SD."""
+    registry = get_service_registry()
+    try:
+        res = registry.remove_service(service_name)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+    get_db().log_audit(
+        actor="sre-console",
+        event_type="service_removed",
+        risk_level="L2",
+        detail={"service": service_name, "sd_sync": res["sd_sync"]},
+    )
+    collector = get_telemetry()
+    collector.invalidate_container_cache()
+    try:
+        await collector.sample_once(include_containers=False)
+    except Exception:
+        pass
+    return {"ok": True, **res}
+
+
+@router.post("/services/discover")
+async def trigger_docker_label_discovery() -> dict[str, Any]:
+    """Scan running Docker containers for label `aegis.enable=true` and auto-onboard them."""
+    registry = get_service_registry()
+    discovered = await asyncio.to_thread(registry.discover_docker_labeled_services)
+    if discovered:
+        get_db().log_audit(
+            actor="docker-discovery",
+            event_type="services_auto_discovered",
+            risk_level="L1",
+            detail={"discovered": discovered},
+        )
+        collector = get_telemetry()
+        collector.invalidate_container_cache()
+        try:
+            await collector.sample_once(include_containers=False)
+        except Exception:
+            pass
+    return {"ok": True, "discovered": discovered, "total_services": len(registry.services)}
+
+
+# ------------------------------------------------------------------------------
 # Chaos Drill Scenarios (Real CMDB MiniShop Containers + Local Dev Scenarios)
 # ------------------------------------------------------------------------------
 CMDB_DRILL_SPECS: dict[str, dict[str, Any]] = {
     "minishop_backend_down": {
         "container": "minishop-backend",
         "instance": "http://minishop-backend:8080/api/categories/tree",
-        "alertname": "MiniShopBackendDown",
+        "alertname": "ServiceDown",
         "service": "minishop-backend",
         "severity": "critical",
         "category": "availability",
-        "summary": "MiniShop 后端服务不可用 (Spring Boot /api/categories/tree 探活失败)",
+        "summary": "业务服务 minishop-backend 不可用 (探活失败)",
         "description": "黑盒探针检测到 minishop-backend 业务接口不可达或未返回 code=200，容器可能已异常停止。",
     },
     "minishop_web_down": {
         "container": "minishop-web",
         "instance": "http://minishop-web:80/",
-        "alertname": "MiniShopWebDown",
+        "alertname": "ServiceDown",
         "service": "minishop-web",
         "severity": "critical",
         "category": "availability",
-        "summary": "MiniShop 商城前端网关不可用 (Vue3 + Nginx :80 探活失败)",
+        "summary": "业务服务 minishop-web 不可用 (探活失败)",
         "description": "黑盒探针检测到 minishop-web 首页不可访问，用户无法打开商城。",
     },
     "minishop_mysql_down": {
         "container": "minishop-mysql",
         "instance": "minishop-mysql:3306",
-        "alertname": "MiniShopMySQLDown",
+        "alertname": "DatabaseDown",
         "service": "minishop-mysql",
         "severity": "critical",
         "category": "database",
-        "summary": "MiniShop 核心数据库 MySQL 8.0 端口不可达 (TCP 3306 失败)",
+        "summary": "有状态数据库/缓存 minishop-mysql 端口不可达",
         "description": "有状态数据库容器 minishop-mysql 探测失败，必须走 L3 人工审批恢复流程。",
     },
 }
@@ -368,7 +473,7 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
                 "ok": True,
                 "scenario": scenario,
                 "mode": "wait_for_prometheus",
-                "message": f"已在受控日志目录生成 {disk_mb}MB 过期日志，等待 Prometheus 触发 MiniShopLogDiskHigh 告警。",
+                "message": f"已在受控日志目录生成 {disk_mb}MB 过期日志，等待 Prometheus 触发 ControlledLogDiskHigh 告警。",
             }
         primary_svc = (registry.primary_api_service() or {}).get("name", "minishop-backend")
         payload = AlertmanagerWebhookPayload(
@@ -377,7 +482,7 @@ async def trigger_chaos_scenario(req: ChaosScenarioRequest) -> dict[str, Any]:
                 AlertItem(
                     status="firing",
                     labels={
-                        "alertname": "MiniShopLogDiskHigh",
+                        "alertname": "ControlledLogDiskHigh",
                         "service": primary_svc,
                         "instance": primary_svc,
                         "severity": "warning",

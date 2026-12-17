@@ -38,6 +38,7 @@ class Settings(BaseSettings):
     target_app_url: str = "http://127.0.0.1:8001"
     target_nginx_url: str = "http://127.0.0.1:8080"
     services_config: str = "./infra/services.yaml"
+    prom_sd_dir: str = "./infra/prometheus/sd"
 
     # Security guardrails
     allowed_targets: str = (
@@ -92,6 +93,14 @@ class Settings(BaseSettings):
         p = Path(self.services_config)
         if not p.is_absolute():
             p = (PROJECT_ROOT / p).resolve()
+        return p
+
+    @property
+    def prom_sd_path(self) -> Path:
+        p = Path(self.prom_sd_dir)
+        if not p.is_absolute():
+            p = (PROJECT_ROOT / p).resolve()
+        p.mkdir(parents=True, exist_ok=True)
         return p
 
 

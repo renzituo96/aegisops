@@ -1,6 +1,8 @@
 id: rb-disk-log-bloat
 title: "日志目录空间暴涨安全清理 SOP"
 alert_names:
+  - ControlledLogDiskHigh
+  - MiniShopLogDiskHigh
   - DemoAppLogDiskHigh
   - HighDiskUsage
   - LogVolumeFull

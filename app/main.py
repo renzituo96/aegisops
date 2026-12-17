@@ -14,6 +14,7 @@ from prometheus_client import CONTENT_TYPE_LATEST, Gauge, generate_latest
 from app import __version__
 from app.api.routes import router as api_router
 from app.config import get_settings
+from app.core.service_registry import get_service_registry
 from app.core.telemetry import get_telemetry
 from app.database import get_db
 
@@ -22,11 +23,21 @@ WEB_DIR = Path(__file__).resolve().parent / "web"
 
 async def _telemetry_loop() -> None:
     collector = get_telemetry()
+    registry = get_service_registry()
+    if get_settings().aegis_runtime_mode == "docker":
+        try:
+            registry.sync_prometheus_sd()
+        except Exception:
+            pass
+    tick = 0
     while True:
         try:
             await collector.sample_once(include_containers=True)
+            if tick % 3 == 0 and get_settings().aegis_runtime_mode == "docker":
+                await asyncio.to_thread(registry.discover_docker_labeled_services)
         except Exception:
             pass
+        tick += 1
         await asyncio.sleep(5)
 
 

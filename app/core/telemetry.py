@@ -43,6 +43,9 @@ class TelemetryCollector:
     def has_data(self) -> bool:
         return len(self._series) > 0 and len(self._containers) > 0
 
+    def invalidate_container_cache(self) -> None:
+        self._last_container_ts = 0.0
+
     async def sample_once(self, *, include_containers: bool = True) -> dict[str, Any]:
         """Collect one live telemetry point from CMDB services (docker) or target_app (local)."""
         now_label = datetime.now(timezone.utc).strftime("%H:%M:%S")

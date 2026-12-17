@@ -1,0 +1,10 @@
+[
+  {
+    "targets": ["http://minishop-web:80/"],
+    "labels": {
+      "service": "minishop-web",
+      "project": "MiniShop",
+      "role": "gateway"
+    }
+  }
+]

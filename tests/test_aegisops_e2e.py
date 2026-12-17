@@ -15,7 +15,7 @@ from fastapi.testclient import TestClient
 from app.config import Settings, get_settings
 from app.core.knowledge_base import RunbookKnowledgeBase
 from app.core.policy_guard import PolicyGuard
-from app.core.service_registry import ServiceRegistry
+from app.core.service_registry import ServiceRegistry, set_service_registry
 from app.database import Database, set_db
 from app.main import app as aegis_app
 from app.models import RiskLevel
@@ -305,3 +305,97 @@ def test_e2e_alert_storm_noise_reduction_and_dashboard(live_env) -> None:
     assert "risk_distribution" in metrics
     prom_text = client.get("/metrics").text
     assert "aegisops_noise_reduction_percent" in prom_text
+
+    # Verify production UI has NO chaos demo controls and exposes zero-script onboarding
+    html = client.get("/").text
+    assert "故障演练矩阵" not in html
+    assert "CMDB 纳管服务状态" in html
+    assert "接入服务" in html
+
+
+def test_zero_script_service_onboarding_and_file_sd(live_env, tmp_path: Path) -> None:
+    """Verify Web API onboarding updates CMDB, Prometheus File-SD JSON, Runbook, and PolicyGuard L3."""
+    import json
+
+    client: TestClient = live_env["client"]
+    cfg_path = tmp_path / "services.yaml"
+    sd_dir = tmp_path / "sd"
+    kb_dir = tmp_path / "knowledge"
+    kb_dir.mkdir(parents=True, exist_ok=True)
+
+    temp_reg = ServiceRegistry(
+        config_path=cfg_path,
+        sd_dir=sd_dir,
+        knowledge_dir=kb_dir,
+        settings=get_settings(),
+    )
+    set_service_registry(temp_reg)
+    try:
+        # 1) Onboard a stateless HTTP service
+        r1 = client.post(
+            "/api/v1/services",
+            json={
+                "name": "pay-service",
+                "target": "http://pay-service:8090/health",
+                "role": "stateless_app",
+                "subtitle": "支付核心微服务",
+                "expect_keyword": '"code":200',
+            },
+        )
+        assert r1.status_code == 200
+        body1 = r1.json()
+        assert body1["ok"] is True
+        assert body1["sd_sync"]["http_api"] == 1
+
+        # 2) Onboard a stateful TCP database
+        r2 = client.post(
+            "/api/v1/services",
+            json={
+                "name": "pay-redis",
+                "target": "pay-redis:6379",
+                "role": "stateful_db",
+                "subtitle": "支付缓存",
+            },
+        )
+        assert r2.status_code == 200
+        assert r2.json()["sd_sync"]["tcp"] == 1
+
+        # 3) Verify Prometheus File-SD JSON files written atomically with role labels
+        api_sd = json.loads((sd_dir / "sd_http_api.json").read_text(encoding="utf-8"))
+        tcp_sd = json.loads((sd_dir / "sd_tcp.json").read_text(encoding="utf-8"))
+        assert api_sd[0]["targets"] == ["http://pay-service:8090/health"]
+        assert api_sd[0]["labels"]["role"] == "stateless_app"
+        assert tcp_sd[0]["targets"] == ["pay-redis:6379"]
+        assert tcp_sd[0]["labels"]["role"] == "stateful_db"
+
+        # 4) Verify default baseline Runbooks auto-created
+        assert (kb_dir / "rb_auto_pay-service.yaml").exists()
+        assert (kb_dir / "rb_auto_pay-redis.yaml").exists()
+
+        # 5) Verify PolicyGuard immediately enforces L3 on newly onboarded stateful_db
+        guard = PolicyGuard(db=live_env["db"], settings=get_settings(), registry=temp_reg)
+        d_app = guard.evaluate(
+            action_id="restart_service", target="pay-service", llm_risk_level=RiskLevel.L2
+        )
+        assert d_app.allowed and d_app.effective_risk_level == RiskLevel.L2
+        d_db = guard.evaluate(
+            action_id="restart_service", target="pay-redis", llm_risk_level=RiskLevel.L2
+        )
+        assert d_db.allowed and d_db.effective_risk_level == RiskLevel.L3
+        assert d_db.require_approval is True
+
+        # 6) Verify GET /api/v1/services lists both
+        listing = client.get("/api/v1/services").json()
+        names = [s["name"] for s in listing["items"]]
+        assert "pay-service" in names and "pay-redis" in names
+
+        # 7) Remove both services and verify File-SD & auto Runbooks cleaned up
+        d1 = client.delete("/api/v1/services/pay-service")
+        d2 = client.delete("/api/v1/services/pay-redis")
+        assert d1.status_code == 200 and d2.status_code == 200
+        assert json.loads((sd_dir / "sd_http_api.json").read_text(encoding="utf-8")) == []
+        assert json.loads((sd_dir / "sd_tcp.json").read_text(encoding="utf-8")) == []
+        assert not (kb_dir / "rb_auto_pay-service.yaml").exists()
+        assert not (kb_dir / "rb_auto_pay-redis.yaml").exists()
+    finally:
+        set_service_registry(None)

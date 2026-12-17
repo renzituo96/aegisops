@@ -1,0 +1,10 @@
+[
+  {
+    "targets": ["minishop-mysql:3306"],
+    "labels": {
+      "service": "minishop-mysql",
+      "project": "MiniShop",
+      "role": "stateful_db"
+    }
+  }
+]

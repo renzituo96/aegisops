@@ -3,6 +3,8 @@ title: "MiniShop Spring Boot 后端服务不可用自动恢复 SOP"
 alert_names:
   - MiniShopBackendDown
   - MiniShopBackendSlow
+  - ServiceDown
+  - ServiceLatencyHigh
 service: minishop-backend
 risk_level: L2
 remediation_action_id: restart_service

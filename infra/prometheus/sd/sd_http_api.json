@@ -1,0 +1,10 @@
+[
+  {
+    "targets": ["http://minishop-backend:8080/api/categories/tree"],
+    "labels": {
+      "service": "minishop-backend",
+      "project": "MiniShop",
+      "role": "stateless_app"
+    }
+  }
+]

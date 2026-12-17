@@ -2,6 +2,7 @@ id: rb-minishop-web-down
 title: "MiniShop Vue3 + Nginx 前端网关不可用自动恢复 SOP"
 alert_names:
   - MiniShopWebDown
+  - ServiceDown
 service: minishop-web
 risk_level: L2
 remediation_action_id: restart_service

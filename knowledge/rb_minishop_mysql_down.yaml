@@ -2,6 +2,7 @@ id: rb-minishop-mysql-down
 title: "MiniShop MySQL 8.0 有状态数据库中断 — 强制 L3 人工审批 SOP"
 alert_names:
   - MiniShopMySQLDown
+  - DatabaseDown
 service: minishop-mysql
 risk_level: L3
 remediation_action_id: restart_database

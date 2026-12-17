@@ -1,62 +1,47 @@
 groups:
-  - name: minishop-production-alerts
+  - name: aegisops-universal-production-alerts
     rules:
-      - alert: MiniShopBackendDown
-        expr: probe_success{service="minishop-backend"} == 0
+      # 通用规则 1：任意已接入的网关或无状态应用不可用（自动覆盖所有新接入业务）
+      - alert: ServiceDown
+        expr: probe_success{role=~"gateway|stateless_app"} == 0
         for: 5s
         labels:
           severity: critical
-          service: minishop-backend
-          project: minishop
           category: availability
         annotations:
-          summary: "MiniShop 后端服务不可用 (Spring Boot /api/categories/tree 探活失败)"
-          description: "黑盒探针检测到 minishop-backend 业务接口不可达或响应未返回 code=200，可能进程崩溃、OOM 或容器停止。"
+          summary: "业务服务 {{ $labels.service }} 不可用 (探活失败)"
+          description: "黑盒探针检测到 {{ $labels.service }} ({{ $labels.instance }}) 连续 5 秒探测失败，可能容器退出、OOM 或接口异常。"
 
-      - alert: MiniShopWebDown
-        expr: probe_success{service="minishop-web"} == 0
+      # 通用规则 2：任意已接入的有状态数据库/缓存不可达（自动触发 L3 高危审批拦截）
+      - alert: DatabaseDown
+        expr: probe_success{role="stateful_db"} == 0
         for: 5s
         labels:
           severity: critical
-          service: minishop-web
-          project: minishop
-          category: availability
-        annotations:
-          summary: "MiniShop 商城前端网关不可用 (Vue3 + Nginx :80 探活失败)"
-          description: "黑盒探针检测到 minishop-web 首页无法访问，用户无法打开商城页面。"
-
-      - alert: MiniShopMySQLDown
-        expr: probe_success{service="minishop-mysql"} == 0
-        for: 5s
-        labels:
-          severity: critical
-          service: minishop-mysql
-          project: minishop
           category: database
         annotations:
-          summary: "MiniShop 核心数据库 MySQL 8.0 端口不可达 (TCP 3306 失败)"
-          description: "有状态数据库容器 minishop-mysql 探测失败，涉及交易与商品核心数据，必须经 L3 人工审批处置。"
+          summary: "有状态数据库/缓存 {{ $labels.service }} 端口不可达"
+          description: "检测到有状态数据层组件 {{ $labels.service }} ({{ $labels.instance }}) 中断，涉及核心数据安全，必须走 L3 人工审批恢复。"
 
-      - alert: MiniShopBackendSlow
-        expr: probe_duration_seconds{service="minishop-backend"} > 2.0 and probe_success{service="minishop-backend"} == 1
+      # 通用规则 3：任意无状态业务接口响应过慢 (>2s)
+      - alert: ServiceLatencyHigh
+        expr: probe_duration_seconds{role="stateless_app"} > 2.0 and probe_success{role="stateless_app"} == 1
         for: 10s
         labels:
           severity: warning
-          service: minishop-backend
-          project: minishop
           category: latency
         annotations:
-          summary: "MiniShop 后端核心接口响应延迟过高 (>2s)"
-          description: "Spring Boot /api/categories/tree 探测耗时达到 {{ $value }}s，可能存在慢查询、JVM GC 或连接池阻塞。"
+          summary: "业务接口 {{ $labels.service }} 响应延迟过高 (>2s)"
+          description: "接口 {{ $labels.instance }} 探测耗时达到 {{ $value }}s，可能存在慢查询、GC 或连接池阻塞。"
 
-      - alert: MiniShopLogDiskHigh
+      # 通用规则 4：受控日志目录磁盘水位告警
+      - alert: ControlledLogDiskHigh
         expr: aegisops_safe_log_disk_mb > 30
         for: 5s
         labels:
           severity: warning
           service: minishop-backend
-          project: minishop
           category: storage
         annotations:
-          summary: "宿主机受控日志目录空间占用过高 (>30MB 演练阈值)"
+          summary: "宿主机受控日志目录空间占用过高 (>30MB 阈值)"
           description: "受控日志目录占用达到 {{ $value }}MB，存在过期日志堆积打满磁盘风险。"
